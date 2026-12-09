@@ -355,12 +355,20 @@ pub const HOME_GRID_CELLS: usize = HOME_GRID_COLUMNS * HOME_GRID_ROWS;
 pub enum MediaTab {
     #[default]
     Anime,
-    Movies,
+    Doramas,
     Series,
+    Movies,
+    Novidades,
 }
 
 impl MediaTab {
-    pub const ALL: [Self; 3] = [Self::Anime, Self::Movies, Self::Series];
+    pub const ALL: [Self; 5] = [
+        Self::Anime,
+        Self::Doramas,
+        Self::Series,
+        Self::Movies,
+        Self::Novidades,
+    ];
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|tab| *tab == self).unwrap()
@@ -369,8 +377,10 @@ impl MediaTab {
     pub fn label_key(self) -> &'static str {
         match self {
             Self::Anime => "tabAnime",
-            Self::Movies => "tabMovies",
+            Self::Doramas => "tabDoramas",
             Self::Series => "tabSeries",
+            Self::Movies => "tabMovies",
+            Self::Novidades => "tabNovidades",
         }
     }
 }
@@ -391,6 +401,7 @@ pub enum HomeWidget {
     TopRatedSeries,
     UpcomingMovies,
     TrendingAnime,
+    TrendingDoramas,
 }
 
 impl HomeWidget {
@@ -405,11 +416,12 @@ impl HomeWidget {
             Self::TopRatedSeries => Self::TopRatedSeries,
             Self::UpcomingMovies => Self::UpcomingMovies,
             Self::TrendingAnime => Self::TrendingAnime,
+            Self::TrendingDoramas => Self::TrendingDoramas,
             kind => kind,
         }
     }
 
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Greeting,
         Self::Weather,
         Self::Crypto,
@@ -420,6 +432,7 @@ impl HomeWidget {
         Self::TopRatedSeries,
         Self::UpcomingMovies,
         Self::TrendingAnime,
+        Self::TrendingDoramas,
         // Note: Extra* are not in ALL as they're dynamic
     ];
 
@@ -433,7 +446,8 @@ impl HomeWidget {
             | Self::TopRatedMovies
             | Self::TopRatedSeries
             | Self::UpcomingMovies
-            | Self::TrendingAnime => (4, 2),
+            | Self::TrendingAnime
+            | Self::TrendingDoramas => (4, 2),
             _ => unreachable!(),
         }
     }
@@ -450,6 +464,7 @@ impl HomeWidget {
             Self::TopRatedSeries => "topRatedSeries",
             Self::UpcomingMovies => "upcomingMovies",
             Self::TrendingAnime => "trendingAnime",
+            Self::TrendingDoramas => "trendingDoramas",
             _ => unreachable!(),
         }
     }
@@ -469,6 +484,7 @@ impl HomeWidget {
                 Self::TopRatedSeries => 0,
                 Self::UpcomingMovies => 0,
                 Self::TrendingAnime => 1,
+                Self::TrendingDoramas => 1,
                 _ => unreachable!(),
             },
             row: match self.kind() {
@@ -481,6 +497,7 @@ impl HomeWidget {
                 Self::TopRatedSeries => 2,
                 Self::UpcomingMovies => 1,
                 Self::TrendingAnime => 2,
+                Self::TrendingDoramas => 2,
                 _ => 0,
             },
         }
@@ -490,6 +507,7 @@ impl HomeWidget {
     pub fn media(self) -> Option<MediaTab> {
         match self.kind() {
             Self::TrendingAnime => Some(MediaTab::Anime),
+            Self::TrendingDoramas => Some(MediaTab::Doramas),
             Self::TrendingMovies | Self::TopRatedMovies | Self::UpcomingMovies => {
                 Some(MediaTab::Movies)
             }
@@ -512,6 +530,7 @@ impl HomeWidget {
                 | Self::TopRatedSeries
                 | Self::UpcomingMovies
                 | Self::TrendingAnime
+                | Self::TrendingDoramas
         )
     }
 }
@@ -744,6 +763,16 @@ pub struct Preferences {
     pub top_rated_series: TmdbWidgetSettings,
     pub upcoming_movies: TmdbWidgetSettings,
     pub trending_anime: AnimeWidgetSettings,
+    #[serde(default = "default_trending_doramas")]
+    pub trending_doramas: TmdbWidgetSettings,
+}
+
+fn default_trending_doramas() -> TmdbWidgetSettings {
+    TmdbWidgetSettings {
+        enabled: true,
+        position: HomeWidget::TrendingDoramas.default_position(),
+        ..Default::default()
+    }
 }
 
 impl Default for Preferences {
@@ -838,6 +867,7 @@ impl Default for Preferences {
                 position: HomeWidget::TrendingAnime.default_position(),
                 ..Default::default()
             },
+            trending_doramas: default_trending_doramas(),
         }
     }
 }
@@ -947,6 +977,7 @@ impl Preferences {
             HomeWidget::TopRatedSeries => self.top_rated_series.page,
             HomeWidget::UpcomingMovies => self.upcoming_movies.page,
             HomeWidget::TrendingAnime => self.trending_anime.page,
+            HomeWidget::TrendingDoramas => self.trending_doramas.page,
             _ => 1,
         };
         u32::from(page.max(1))
@@ -1023,6 +1054,7 @@ impl Preferences {
             HomeWidget::TopRatedSeries => self.top_rated_series.position,
             HomeWidget::UpcomingMovies => self.upcoming_movies.position,
             HomeWidget::TrendingAnime => self.trending_anime.position,
+            HomeWidget::TrendingDoramas => self.trending_doramas.position,
         }
     }
 
@@ -1050,6 +1082,7 @@ impl Preferences {
             HomeWidget::TopRatedSeries => self.top_rated_series.enabled,
             HomeWidget::UpcomingMovies => self.upcoming_movies.enabled,
             HomeWidget::TrendingAnime => self.trending_anime.enabled,
+            HomeWidget::TrendingDoramas => self.trending_doramas.enabled,
         }
     }
 
@@ -1083,6 +1116,7 @@ impl Preferences {
             HomeWidget::TopRatedSeries => self.top_rated_series.enabled = present,
             HomeWidget::UpcomingMovies => self.upcoming_movies.enabled = present,
             HomeWidget::TrendingAnime => self.trending_anime.enabled = present,
+            HomeWidget::TrendingDoramas => self.trending_doramas.enabled = present,
         }
     }
 
@@ -1137,6 +1171,7 @@ impl Preferences {
             HomeWidget::TopRatedSeries => self.top_rated_series.position = position,
             HomeWidget::UpcomingMovies => self.upcoming_movies.position = position,
             HomeWidget::TrendingAnime => self.trending_anime.position = position,
+            HomeWidget::TrendingDoramas => self.trending_doramas.position = position,
         }
     }
 

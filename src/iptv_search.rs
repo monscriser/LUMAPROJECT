@@ -48,6 +48,8 @@ pub struct IptvSearchReply {
     pub result: Result<Vec<IptvSearchItem>, String>,
     /// Set only for an episode job: the episode resolved in the account, or why it was not.
     pub episode: Option<Result<ResolvedEpisode, EpisodeMiss>>,
+    /// Set only for a streaming novidades cross-match job.
+    pub matched_novidades: Option<Vec<crate::streaming_novidades::MatchedNovidade>>,
 }
 
 /// An episode the user picked on a TMDB card, named by its series title and numbers.
@@ -164,12 +166,16 @@ struct Job {
     warm: bool,
     /// Resolve this episode instead of searching.
     episode: Option<EpisodeRequest>,
+    /// Cross-match streaming releases against the already-loaded IPTV catalog index.
+    cross_releases: Option<Vec<crate::streaming_novidades::StreamingRelease>>,
 }
 
 /// A catalog entry with its title normalized once, so each search only compares strings.
 struct Indexed {
     key: String,
     item: IptvSearchItem,
+    tmdb_id: Option<u32>,
+    imdb_id: Option<String>,
 }
 
 pub struct IptvSearchService {
@@ -190,12 +196,15 @@ impl IptvSearchService {
                     .new_agent();
                 let mut cached_config: Option<IptvSearchConfig> = None;
                 let mut catalog: Vec<Indexed> = Vec::new();
+                let mut cross_index = crate::streaming_novidades::IptvCatalogIndex::default();
                 while let Ok(job) = jobs.recv() {
                     if cached_config.as_ref() != Some(&job.config) {
                         cached_config = None;
                         catalog.clear();
+                        cross_index = crate::streaming_novidades::IptvCatalogIndex::default();
                         match load_catalog(&agent, &job.config) {
                             Ok(items) => {
+                                cross_index = build_cross_index(&items);
                                 catalog = items;
                                 cached_config = Some(job.config.clone());
                             }
@@ -211,21 +220,33 @@ impl IptvSearchService {
                     if job.warm {
                         continue;
                     }
-                    let reply = match job.episode.as_ref() {
-                        Some(request) => IptvSearchReply {
+                    let reply = if let Some(releases) = job.cross_releases.as_ref() {
+                        IptvSearchReply {
+                            request_id: job.request_id,
+                            config: job.config.clone(),
+                            query: String::new(),
+                            result: Ok(Vec::new()),
+                            episode: None,
+                            matched_novidades: Some(cross_index.cross_match(releases)),
+                        }
+                    } else if let Some(request) = job.episode.as_ref() {
+                        IptvSearchReply {
                             request_id: job.request_id,
                             config: job.config.clone(),
                             query: job.query.clone(),
                             result: Ok(Vec::new()),
                             episode: Some(resolve_episode(&agent, &job.config, &catalog, request)),
-                        },
-                        None => IptvSearchReply {
+                            matched_novidades: None,
+                        }
+                    } else {
+                        IptvSearchReply {
                             request_id: job.request_id,
                             config: job.config.clone(),
                             query: job.query.clone(),
                             result: Ok(search(&catalog, &job.query)),
                             episode: None,
-                        },
+                            matched_novidades: None,
+                        }
                     };
                     if replies.send(reply).is_err() {
                         break;
@@ -248,6 +269,7 @@ impl IptvSearchService {
                 config,
                 warm: false,
                 episode: None,
+                cross_releases: None,
             })
             .map_err(send_error)
     }
@@ -266,6 +288,26 @@ impl IptvSearchService {
                 config,
                 warm: false,
                 episode: Some(request),
+                cross_releases: None,
+            })
+            .map_err(send_error)
+    }
+
+    /// Cross-matches streaming platform releases against the indexed IPTV catalog on the worker.
+    pub fn request_cross_match(
+        &self,
+        request_id: u64,
+        releases: Vec<crate::streaming_novidades::StreamingRelease>,
+        config: IptvSearchConfig,
+    ) -> Result<(), String> {
+        self.sender
+            .try_send(Job {
+                request_id,
+                query: String::new(),
+                config,
+                warm: false,
+                episode: None,
+                cross_releases: Some(releases),
             })
             .map_err(send_error)
     }
@@ -278,6 +320,7 @@ impl IptvSearchService {
             config,
             warm: true,
             episode: None,
+            cross_releases: None,
         });
     }
 
@@ -317,6 +360,9 @@ struct RawItem {
     cover: Option<Value>,
     cover_big: Option<Value>,
     container_extension: Option<Value>,
+    tmdb: Option<Value>,
+    tmdb_id: Option<Value>,
+    imdb_id: Option<Value>,
 }
 
 fn fetch_list(
@@ -373,7 +419,43 @@ fn load_catalog(agent: &ureq::Agent, config: &IptvSearchConfig) -> Result<Vec<In
 fn indexed(raw: &RawItem, kind: IptvKind) -> Option<Indexed> {
     let item = item(raw, kind)?;
     let key = normalize(&item.title);
-    Some(Indexed { key, item })
+    let tmdb_id = raw
+        .tmdb_id
+        .as_ref()
+        .or(raw.tmdb.as_ref())
+        .and_then(scalar_text)
+        .and_then(|s| s.trim().parse::<u32>().ok());
+    let imdb_id = raw
+        .imdb_id
+        .as_ref()
+        .and_then(scalar_text)
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.starts_with("tt"));
+    Some(Indexed {
+        key,
+        item,
+        tmdb_id,
+        imdb_id,
+    })
+}
+
+fn build_cross_index(entries: &[Indexed]) -> crate::streaming_novidades::IptvCatalogIndex {
+    let records = entries
+        .iter()
+        .map(|e| crate::streaming_novidades::IptvIndexRecord {
+            id: e.item.id.clone(),
+            title: e.item.title.clone(),
+            media_type: match e.item.kind {
+                IptvKind::Movie => crate::streaming_novidades::ReleaseMediaType::Movie,
+                IptvKind::Series => crate::streaming_novidades::ReleaseMediaType::Series,
+            },
+            extension: e.item.extension.clone(),
+            image: e.item.image.clone(),
+            tmdb_id: e.tmdb_id,
+            imdb_id: e.imdb_id.clone(),
+        })
+        .collect();
+    crate::streaming_novidades::IptvCatalogIndex::build(records)
 }
 
 fn scalar_text(value: &Value) -> Option<String> {
@@ -459,6 +541,7 @@ fn failed_reply(job: &Job, error: String) -> IptvSearchReply {
         query: job.query.clone(),
         result,
         episode,
+        matched_novidades: None,
     }
 }
 

@@ -5,11 +5,23 @@
 //! once, and a failed download is not retried during the session.
 
 use image::RgbaImage;
-use std::{collections::HashSet, io::Cursor, sync::mpsc, thread, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Cursor,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Failed poster downloads are retried after this cooldown instead of staying blank forever.
+const FAILED_RETRY_AFTER: Duration = Duration::from_secs(15);
 
 /// Poster width TMDB serves. Posters are 2:3, which fits a Home card without cropping.
 const SIZE: &str = "w342";
 const PREFIX: &str = "tmdb-poster:";
+const JW_PREFIX: &str = "jw-poster:";
+const JW_IMAGE_BASE: &str = "https://images.justwatch.com";
+const WP_THUMB_PREFIX: &str = "wp-thumb:";
 /// A w342 poster is about 30 KB. The bounds only stop a hostile or broken reply.
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 1024;
@@ -40,9 +52,45 @@ fn sized_key(size: &str, path: &str) -> Option<String> {
     plain.then(|| format!("{PREFIX}{size}/{name}"))
 }
 
+/// The texture key for a JustWatch poster template such as `/poster/123/{profile}/slug.{format}`.
+pub fn justwatch_key(poster_url: &str) -> Option<String> {
+    let trimmed = poster_url.trim();
+    if !trimmed.starts_with("/poster/") || trimmed.contains("..") || trimmed.len() > 200 {
+        return None;
+    }
+    let resolved = trimmed
+        .replace("{profile}", "s332")
+        .replace("{format}", "jpg");
+    let ok = resolved
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'));
+    ok.then(|| format!("{JW_PREFIX}{resolved}"))
+}
+
+/// Safe allowlisted thumbnail key for online static wallpaper sources.
+pub fn wallpaper_thumb_key(thumb_url: &str) -> Option<String> {
+    let trimmed = thumb_url.trim();
+    let allowed = trimmed.starts_with("https://th.wallhaven.cc/")
+        || trimmed.starts_with("https://w.wallhaven.cc/")
+        || trimmed.starts_with("https://raw.githubusercontent.com/")
+        || trimmed.starts_with("https://www.bing.com/");
+    if !allowed || trimmed.len() > 512 || trimmed.contains("..") {
+        return None;
+    }
+    Some(format!("{WP_THUMB_PREFIX}{trimmed}"))
+}
+
 fn url(key: &str) -> Option<String> {
-    let path = key.strip_prefix(PREFIX)?;
-    Some(format!("{}/{path}", crate::tmdb::TMDB_IMAGE_BASE))
+    if let Some(path) = key.strip_prefix(PREFIX) {
+        return Some(format!("{}/{path}", crate::tmdb::TMDB_IMAGE_BASE));
+    }
+    if let Some(path) = key.strip_prefix(JW_PREFIX) {
+        return Some(format!("{JW_IMAGE_BASE}{path}"));
+    }
+    if let Some(raw) = key.strip_prefix(WP_THUMB_PREFIX) {
+        return Some(raw.to_string());
+    }
+    None
 }
 
 /// Downloads and decodes posters on a worker thread. Replies come back in request order.
@@ -55,13 +103,13 @@ impl PosterFetcher {
     pub fn new() -> Self {
         let (requests, jobs) = mpsc::channel::<String>();
         // Bounded: a slow render thread holds back the worker rather than queueing decoded images.
-        let (sender, replies) = mpsc::sync_channel(4);
+        let (sender, replies) = mpsc::sync_channel(8);
         let _ = thread::Builder::new()
             .name("tmdb-posters".into())
             .spawn(move || {
                 let agent = ureq::Agent::config_builder()
-                    .timeout_global(Some(Duration::from_secs(10)))
-                    .max_redirects(0)
+                    .timeout_global(Some(Duration::from_secs(6)))
+                    .max_redirects(3)
                     .https_only(true)
                     .proxy(None)
                     .build()
@@ -120,7 +168,7 @@ fn decode(bytes: &[u8]) -> Option<RgbaImage> {
 pub struct PosterCache {
     pending: Vec<String>,
     inflight: HashSet<String>,
-    failed: HashSet<String>,
+    failed: HashMap<String, Instant>,
     ready: HashSet<String>,
 }
 
@@ -139,9 +187,12 @@ impl PosterCache {
     pub fn finish(&mut self, key: String, image: Option<RgbaImage>) -> Option<(String, RgbaImage)> {
         self.inflight.remove(&key);
         match image {
-            Some(image) => Some((key, image)),
+            Some(image) => {
+                self.failed.remove(&key);
+                Some((key, image))
+            }
             None => {
-                self.failed.insert(key);
+                self.failed.insert(key, Instant::now());
                 None
             }
         }
@@ -151,13 +202,20 @@ impl PosterCache {
     /// tells whether a poster's texture is on the GPU. Returns true when readiness changed.
     pub fn sync(&mut self, keys: &[String], present: impl Fn(&str) -> bool) -> bool {
         let mut changed = false;
+        let now = Instant::now();
         for key in keys {
             if present(key) {
+                self.failed.remove(key);
                 changed |= self.ready.insert(key.clone());
                 continue;
             }
             changed |= self.ready.remove(key);
-            if self.failed.contains(key) || self.inflight.contains(key) {
+            if self.inflight.contains(key) {
+                continue;
+            }
+            if let Some(&failed_at) = self.failed.get(key)
+                && now.duration_since(failed_at) < FAILED_RETRY_AFTER
+            {
                 continue;
             }
             self.inflight.insert(key.clone());

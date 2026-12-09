@@ -118,6 +118,7 @@ fn repeated_widgets_have_independent_configuration_placement_and_removal() {
             HomeWidget::TrendingMovies,
             HomeWidget::TrendingSeries,
             HomeWidget::TrendingAnime,
+            HomeWidget::TrendingDoramas,
         ]
     );
     assert_eq!(

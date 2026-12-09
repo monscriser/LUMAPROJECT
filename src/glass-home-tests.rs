@@ -151,6 +151,7 @@ fn widget_reset_only_restores_membership_and_positions_and_saves_once() {
     expected.trending_movies.enabled = factory.trending_movies.enabled;
     expected.trending_series.enabled = factory.trending_series.enabled;
     expected.trending_anime.enabled = factory.trending_anime.enabled;
+    expected.trending_doramas.enabled = factory.trending_doramas.enabled;
     state.open(2);
     state.pointer_focus(Target::Sidebar(crate::state::WIDGETS_SECTION));
     state.pointer_focus(Target::WidgetReset);
@@ -874,9 +875,15 @@ fn back_from_every_settings_sidebar_returns_home_without_a_home_button() {
         state.open(2);
         state.focus(Target::Sidebar(section), &controls(&state));
         let rendered = scene(&state);
-        // The header tabs stay visible; Settings is their last tab, and no separate Home tab exists.
+        // The header content tabs stay visible, and no separate Settings or Home tab exists in the bar.
         assert!(
-            rendered.controls.iter().any(|control| {
+            rendered
+                .controls
+                .iter()
+                .any(|control| control.target == Target::Nav(0))
+        );
+        assert!(
+            !rendered.controls.iter().any(|control| {
                 control.target == Target::Nav(crate::model::MediaTab::ALL.len())
             })
         );

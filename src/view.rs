@@ -752,7 +752,6 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
     let tab_labels: Vec<&str> = crate::model::MediaTab::ALL
         .iter()
         .map(|media| language.t(media.label_key()))
-        .chain(std::iter::once(language.t("tabSettings")))
         .collect();
     let tab_widths: Vec<f32> = tab_labels
         .iter()
@@ -1620,7 +1619,229 @@ fn home_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDate
             false,
         );
     }
+    if state.media == crate::model::MediaTab::Novidades {
+        let cell = configured_widget_rect(
+            state,
+            HomeWidget::TrendingAnime,
+            HomeWidget::TrendingAnime.default_position(),
+        );
+        novidades_panel(out, state, assets, cell);
+    }
     out.fade(start, 1. - state.drawer_progress(), 1.);
+}
+
+fn novidades_panel(out: &mut Scene, state: &State, assets: &Assets, cell: Rect) {
+    let pt = state.preferences.language == crate::i18n::Language::Pt;
+    let cats = state.novidades_categories();
+    let title = if pt {
+        "Novidades da Semana"
+    } else {
+        "Weekly Releases"
+    };
+    out.text(
+        title,
+        Rect::new(cell.x + 12., cell.y + 4., 260., 26.),
+        text(20., 650, 0.),
+        WHITE,
+        false,
+    );
+    if let Some(ts) = state.novidades_last_updated_secs {
+        let updated = crate::streaming_novidades::format_last_updated(ts, -3 * 3600, pt);
+        out.text(
+            updated,
+            Rect::new(cell.x + 250., cell.y + 8., 320., 20.),
+            text(13., 500, 0.),
+            c(0xf5f5f5, 0.72),
+            false,
+        );
+    }
+    let refresh_label = if state.novidades_loading {
+        if pt { "Atualizando..." } else { "Updating..." }
+    } else if pt {
+        "Atualizar"
+    } else {
+        "Refresh"
+    };
+    let rw = (assets.width(refresh_label, text(13., 600, 0.)) + 24.).max(92.);
+    let r_rect = Rect::new(cell.x + cell.w - rw - 12., cell.y + 3., rw, 26.);
+    out.shape(r_rect, 13., c(0x24292f, 0.85));
+    if state.focus == Target::RefreshNovidades {
+        out.border(r_rect, 13., 2.5, WHITE);
+    }
+    out.text(
+        refresh_label,
+        Rect::new(r_rect.x + 10., r_rect.y + 5., r_rect.w - 20., 18.),
+        text(13., 600, 0.),
+        WHITE,
+        false,
+    );
+    out.control(Target::RefreshNovidades, r_rect, false);
+
+    if cats.is_empty() {
+        let msg = if state.preferences.iptv_server_url.trim().is_empty() {
+            if pt {
+                "Configure sua conta IPTV nas configurações para ver novidades disponíveis."
+            } else {
+                "Configure your IPTV account in settings to see available releases."
+            }
+        } else if state.novidades_loading || state.novidades_releases.is_empty() {
+            if pt {
+                "Sincronizando novidades das plataformas com seu catálogo IPTV..."
+            } else {
+                "Syncing streaming releases with your IPTV catalog..."
+            }
+        } else if let Some(ref err) = state.novidades_error {
+            err.as_str()
+        } else if pt {
+            "Nenhuma novidade encontrada no catálogo IPTV conectado."
+        } else {
+            "No matching releases found in your connected IPTV catalog."
+        };
+        out.text(
+            msg,
+            Rect::new(cell.x + 12., cell.y + 52., cell.w - 24., 36.),
+            text(17., 450, 0.),
+            c(0xf5f5f5, 0.72),
+            false,
+        );
+        return;
+    }
+
+    // Category filter pills (only categories with available IPTV items are shown)
+    let mut px = cell.x + 12.;
+    let py = cell.y + 34.;
+    let ph = 28.;
+    let max_x = cell.x + cell.w - 12.;
+    for (idx, cat) in cats.iter().enumerate() {
+        let label = if pt { cat.label_pt() } else { cat.label_en() };
+        let pw = (assets.width(label, text(13., 600, 0.)) + 22.).min(190.);
+        if px + pw > max_x {
+            break;
+        }
+        let rect = Rect::new(px, py, pw, ph);
+        let active = idx == state.novidades_category_idx;
+        let target = Target::NovidadeCategory(idx);
+        let focused = state.focus == target;
+        let bg = if active {
+            c(0xe50914, 0.88)
+        } else {
+            c(0x24292f, 0.78)
+        };
+        out.shape(rect, 14., bg);
+        if focused {
+            out.border(rect, 14., 2.5, WHITE);
+        }
+        out.text(
+            label,
+            Rect::new(rect.x + 10., rect.y + 5., rect.w - 20., 18.),
+            text(13., 600, 0.),
+            WHITE,
+            false,
+        );
+        out.control(target, rect, false);
+        px += pw + 8.;
+    }
+
+    let cards = state.novidades_window_items();
+    let gap = 12.;
+    let count = crate::state::TMDB_CARDS as f32;
+    let card_width = ((cell.w - 24. - gap * (count - 1.)) / count).max(48.);
+    let card_top = cell.y + 70.;
+    let card_height = (cell.h - 70. - 8.).max(48.);
+    for (slot, item) in cards.into_iter().enumerate() {
+        let rect = Rect::new(
+            cell.x + 12. + slot as f32 * (card_width + gap),
+            card_top,
+            card_width,
+            card_height,
+        );
+        out.shape(rect, 8., c(0x24292f, 0.72));
+        if let Some(key) = item
+            .release
+            .poster_key
+            .as_ref()
+            .filter(|k| state.tmdb_posters.is_ready(k))
+        {
+            out.cover_image(key.clone(), rect, 8.);
+        }
+
+        // Top-left platform badge
+        if let Some(platform) = item.release.platforms.first() {
+            let (r, g, b) = platform.badge_color();
+            let p_label = platform.label();
+            let bw = (assets.width(p_label, text(11., 700, 0.)) + 14.).min(rect.w * 0.62);
+            let badge = Rect::new(rect.x + 6., rect.y + 6., bw, 20.);
+            let hex = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+            out.shape(badge, 6., c(hex, 0.92));
+            out.text(
+                p_label,
+                Rect::new(badge.x + 6., badge.y + 3., badge.w - 12., 15.),
+                text(11., 700, 0.),
+                WHITE,
+                false,
+            );
+        }
+
+        // Top-right real catalog entry date badge (+ NOVO indicator when added today/yesterday)
+        let date_raw = crate::streaming_novidades::format_added_badge(&item.release.added_date, pt);
+        let date_label = if item.release.days_ago <= 1 {
+            format!("NOVO · {date_raw}")
+        } else {
+            date_raw
+        };
+        let dw = (assets.width(&date_label, text(11., 700, 0.)) + 12.).min(rect.w * 0.48);
+        let d_rect = Rect::new(rect.x + rect.w - dw - 6., rect.y + 6., dw, 20.);
+        out.shape(
+            d_rect,
+            6.,
+            if item.release.days_ago <= 1 {
+                c(0x16a34a, 0.92)
+            } else {
+                c(0x0b0d10, 0.84)
+            },
+        );
+        out.text(
+            date_label,
+            Rect::new(d_rect.x + 6., d_rect.y + 3., d_rect.w - 12., 15.),
+            text(11., 700, 0.),
+            WHITE,
+            false,
+        );
+
+        // Bottom title + season/year scrim
+        let band = Rect::new(rect.x, rect.y + rect.h - 54., rect.w, 54.);
+        out.shape(band, 8., c(0x0b0d10, 0.82));
+        let (title_fit, title_style) =
+            assets.fit_line(&item.release.title, text(14., 650, 0.), rect.w - 16., 11.);
+        out.text(
+            title_fit,
+            Rect::new(band.x + 8., band.y + 6., band.w - 16., 20.),
+            title_style,
+            WHITE,
+            false,
+        );
+        let subtitle = match (item.release.season_number, item.release.year) {
+            (Some(s), Some(y)) => format!("T{s} · {y}"),
+            (Some(s), None) => format!("Temporada {s}"),
+            (None, Some(y)) => y.to_string(),
+            (None, None) => String::new(),
+        };
+        if !subtitle.is_empty() {
+            out.text(
+                subtitle,
+                Rect::new(band.x + 8., band.y + 28., band.w - 16., 18.),
+                text(12., 500, 0.),
+                c(0xf5f5f5, 0.78),
+                false,
+            );
+        }
+
+        let target = Target::NovidadeCard(slot);
+        if state.focus == target {
+            out.border(rect, 8., 3., WHITE);
+        }
+        out.control(target, rect, false);
+    }
 }
 
 fn tmdb_widget(out: &mut Scene, state: &State, assets: &Assets, widget: HomeWidget, cell: Rect) {
@@ -1632,6 +1853,7 @@ fn tmdb_widget(out: &mut Scene, state: &State, assets: &Assets, widget: HomeWidg
         HomeWidget::TopRatedSeries => crate::tmdb::TmdbSection::TopRatedSeries,
         HomeWidget::UpcomingMovies => crate::tmdb::TmdbSection::UpcomingMovies,
         HomeWidget::TrendingAnime => crate::tmdb::TmdbSection::TrendingAnime,
+        HomeWidget::TrendingDoramas => crate::tmdb::TmdbSection::TrendingDoramas,
         _ => return,
     };
     let title_key = match section {
@@ -1641,6 +1863,7 @@ fn tmdb_widget(out: &mut Scene, state: &State, assets: &Assets, widget: HomeWidg
         crate::tmdb::TmdbSection::TopRatedSeries => "tmdbTopRatedSeries",
         crate::tmdb::TmdbSection::UpcomingMovies => "tmdbUpcomingMovies",
         crate::tmdb::TmdbSection::TrendingAnime => "tmdbTrendingAnime",
+        crate::tmdb::TmdbSection::TrendingDoramas => "tmdbTrendingDoramas",
     };
     out.text(
         language.t(title_key),
@@ -3085,6 +3308,272 @@ fn location_settings(out: &mut Scene, state: &State, assets: &Assets) {
     }
 }
 
+fn online_wallpapers_view(out: &mut Scene, state: &State, assets: &Assets) {
+    let pt = state.preferences.language == crate::i18n::Language::Pt;
+    let x0 = 640.;
+    let max_w = 1120.;
+
+    // Top tabs: Explorar | Meus Wallpapers | Restaurar padrão
+    let tabs = if pt {
+        ["Explorar", "Meus Wallpapers"]
+    } else {
+        ["Explore", "My Wallpapers"]
+    };
+    let mut tx = x0;
+    for (idx, label) in tabs.iter().enumerate() {
+        let tw = (assets.width(label, text(17., 600, 0.)) + 36.).max(140.);
+        let rect = Rect::new(tx, 164., tw, 44.);
+        let active = (idx == 0
+            && state.online_wp_tab == crate::online_wallpapers::GalleryTab::Explore)
+            || (idx == 1
+                && state.online_wp_tab == crate::online_wallpapers::GalleryTab::MyWallpapers);
+        let target = Target::WallpaperGalleryTab(idx);
+        out.shape(
+            rect,
+            12.,
+            if active {
+                c(0xf3f3f3, 0.92)
+            } else {
+                c(0x24292f, 0.78)
+            },
+        );
+        if state.focus == target {
+            out.border(rect, 12., 3., WHITE);
+        }
+        out.text(
+            *label,
+            Rect::new(rect.x + 14., rect.y + 11., rect.w - 28., 22.),
+            text(17., 600, 0.),
+            if active { c(0x161616, 1.) } else { WHITE },
+            false,
+        );
+        out.control(target, rect, false);
+        tx += tw + 12.;
+    }
+
+    let restore_label = if pt {
+        "Restaurar padrão"
+    } else {
+        "Restore default"
+    };
+    let rw = (assets.width(restore_label, text(16., 600, 0.)) + 32.).max(170.);
+    let r_rect = Rect::new(x0 + max_w - rw, 164., rw, 44.);
+    out.shape(r_rect, 12., c(0x24292f, 0.82));
+    if state.focus == Target::RestoreDefaultWallpaper {
+        out.border(r_rect, 12., 3., WHITE);
+    }
+    out.text(
+        restore_label,
+        Rect::new(r_rect.x + 14., r_rect.y + 11., r_rect.w - 28., 22.),
+        text(16., 600, 0.),
+        WHITE,
+        false,
+    );
+    out.control(Target::RestoreDefaultWallpaper, r_rect, false);
+
+    // Live 10 MB storage usage bar
+    let storage_text = state.online_wp_storage.format_summary(pt);
+    out.text(
+        storage_text,
+        Rect::new(x0, 218., max_w, 24.),
+        text(15., 500, 0.),
+        c(0xf5f5f5, 0.78),
+        false,
+    );
+
+    match state.online_wp_tab {
+        crate::online_wallpapers::GalleryTab::Explore => {
+            // 6 Category pills
+            let mut cx = x0;
+            let cy = 250.;
+            for (idx, cat) in crate::online_wallpapers::WallpaperCategory::ALL
+                .iter()
+                .enumerate()
+            {
+                let label = if pt { cat.label_pt() } else { cat.label_en() };
+                let cw = (assets.width(label, text(15., 600, 0.)) + 28.).max(100.);
+                let rect = Rect::new(cx, cy, cw, 36.);
+                let active = *cat == state.online_wp_category;
+                let target = Target::WallpaperCategory(idx);
+                out.shape(
+                    rect,
+                    18.,
+                    if active {
+                        c(0x2563eb, 0.90)
+                    } else {
+                        c(0x24292f, 0.75)
+                    },
+                );
+                if state.focus == target {
+                    out.border(rect, 18., 2.5, WHITE);
+                }
+                out.text(
+                    label,
+                    Rect::new(rect.x + 12., rect.y + 8., rect.w - 24., 20.),
+                    text(15., 600, 0.),
+                    WHITE,
+                    false,
+                );
+                out.control(target, rect, false);
+                cx += cw + 10.;
+            }
+
+            if state.online_wp_loading {
+                out.text(
+                    if pt {
+                        "Carregando catálogo de wallpapers..."
+                    } else {
+                        "Loading wallpaper catalog..."
+                    },
+                    Rect::new(x0, 315., max_w, 30.),
+                    text(18., 500, 0.),
+                    c(0xf5f5f5, 0.75),
+                    false,
+                );
+                return;
+            }
+            if let Some(ref err) = state.online_wp_error {
+                out.text(
+                    err.as_str(),
+                    Rect::new(x0, 315., max_w, 30.),
+                    text(17., 500, 0.),
+                    c(0xf87171, 0.92),
+                    false,
+                );
+                return;
+            }
+
+            let s = state.scroll;
+            for (idx, item) in state.online_wp_items.iter().take(12).enumerate() {
+                let col = (idx % 3) as f32;
+                let row_i = (idx / 3) as f32;
+                let rect = Rect::new(x0 + col * 380., 306. + row_i * 222. - s, 360., 202.);
+                out.shape(rect, 14., c(0x1f242b, 0.85));
+                if let Some(key) = crate::tmdb_images::wallpaper_thumb_key(&item.thumb_url)
+                    && state.tmdb_posters.is_ready(&key)
+                {
+                    out.cover_image(key, rect, 14.);
+                }
+                let band = Rect::new(rect.x, rect.y + rect.h - 52., rect.w, 52.);
+                out.shape(band, 14., c(0x0b0d10, 0.80));
+                let (t_fit, t_style) =
+                    assets.fit_line(&item.title, text(15., 600, 0.), rect.w - 18., 12.);
+                out.text(
+                    t_fit,
+                    Rect::new(band.x + 10., band.y + 6., band.w - 20., 20.),
+                    t_style,
+                    WHITE,
+                    false,
+                );
+                let custom_id = crate::online_wallpapers::wallpaper_custom_id(&item.id);
+                let status = if state.online_wp_downloading.as_deref() == Some(item.id.as_str()) {
+                    if pt { "Baixando..." } else { "Downloading..." }
+                } else if state.preferences.background == custom_id {
+                    if pt { "Ativo" } else { "Active" }
+                } else if state.online_wp_saved.iter().any(|w| w.id == custom_id) {
+                    if pt {
+                        "Salvo (offline)"
+                    } else {
+                        "Saved (offline)"
+                    }
+                } else {
+                    item.source.as_str()
+                };
+                out.text(
+                    format!("{} · {}", status, item.resolution),
+                    Rect::new(band.x + 10., band.y + 28., band.w - 20., 18.),
+                    text(12., 500, 0.),
+                    c(0xf5f5f5, 0.78),
+                    false,
+                );
+                let target = Target::OnlineWallpaperCard(idx);
+                if state.focus == target {
+                    out.ring(rect, 14.);
+                }
+                out.control(target, rect, true);
+            }
+        }
+        crate::online_wallpapers::GalleryTab::MyWallpapers => {
+            if state.online_wp_saved.is_empty() {
+                out.text(
+                    if pt {
+                        "Nenhum wallpaper baixado ainda. Abra a aba Explorar para baixar."
+                    } else {
+                        "No downloaded wallpapers yet. Open Explore to download."
+                    },
+                    Rect::new(x0, 276., max_w, 30.),
+                    text(18., 500, 0.),
+                    c(0xf5f5f5, 0.75),
+                    false,
+                );
+                return;
+            }
+            let s = state.scroll;
+            for (idx, saved) in state.online_wp_saved.iter().enumerate() {
+                let col = (idx % 3) as f32;
+                let row_i = (idx / 3) as f32;
+                let rect = Rect::new(x0 + col * 380., 262. + row_i * 256. - s, 360., 202.);
+                out.shape(rect, 14., c(0x1f242b, 0.85));
+                if let Some(ref base) = state.online_wp_dir {
+                    let thumb_path = crate::online_wallpapers::wallpapers_root(base)
+                        .join(&saved.id)
+                        .join("thumbnail.jpg");
+                    if thumb_path.exists() {
+                        out.image(thumb_path.to_string_lossy().into_owned(), rect, 14., false);
+                    }
+                }
+                let band = Rect::new(rect.x, rect.y + rect.h - 52., rect.w, 52.);
+                out.shape(band, 14., c(0x0b0d10, 0.82));
+                let (t_fit, t_style) =
+                    assets.fit_line(&saved.title, text(15., 600, 0.), rect.w - 18., 12.);
+                out.text(
+                    t_fit,
+                    Rect::new(band.x + 10., band.y + 6., band.w - 20., 20.),
+                    t_style,
+                    WHITE,
+                    false,
+                );
+                let kb = saved.size_bytes / 1024;
+                let active_tag = if state.preferences.background == saved.id {
+                    if pt { " · Ativo" } else { " · Active" }
+                } else {
+                    ""
+                };
+                out.text(
+                    format!("{kb} KB · {}{active_tag}", saved.source),
+                    Rect::new(band.x + 10., band.y + 28., band.w - 20., 18.),
+                    text(12., 500, 0.),
+                    c(0xf5f5f5, 0.78),
+                    false,
+                );
+                let card_target = Target::OnlineWallpaperCard(idx);
+                if state.focus == card_target {
+                    out.ring(rect, 14.);
+                }
+                out.control(card_target, rect, true);
+
+                // Delete button below card (blocked automatically if wallpaper is active)
+                if state.preferences.background != saved.id {
+                    let del_rect = Rect::new(rect.x, rect.y + rect.h + 6., 120., 32.);
+                    let del_target = Target::DeleteSavedWallpaper(idx);
+                    out.shape(del_rect, 10., c(0x7f1d1d, 0.85));
+                    if state.focus == del_target {
+                        out.border(del_rect, 10., 2.5, WHITE);
+                    }
+                    out.text(
+                        if pt { "Excluir" } else { "Delete" },
+                        Rect::new(del_rect.x + 14., del_rect.y + 6., del_rect.w - 28., 20.),
+                        text(14., 600, 0.),
+                        WHITE,
+                        false,
+                    );
+                    out.control(del_target, del_rect, true);
+                }
+            }
+        }
+    }
+}
+
 fn attributions(out: &mut Scene, state: &State, assets: &Assets) {
     let field = state.attributions_viewport();
     out.shape(field, 16., c(0x192129, 1.));
@@ -3243,6 +3732,7 @@ fn settings_sidebar(out: &mut Scene, state: &State, assets: &Assets) {
                 Some(Subpage::RecentApps) => language.t("recentApps"),
                 Some(Subpage::TextRendering) => language.t("textRendering"),
                 Some(Subpage::Attributions) => language.t("attributions"),
+                Some(Subpage::OnlineWallpapers) => "Wallpapers",
                 _ => "",
             };
             let mut path = vec![label];
@@ -3324,6 +3814,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                 | Subpage::WeatherStyle
                 | Subpage::WeatherIcons
                 | Subpage::Attributions
+                | Subpage::OnlineWallpapers
                 | Subpage::Shortcuts
                 | Subpage::Greeting
                 | Subpage::Clock
@@ -3338,6 +3829,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                 Subpage::WeatherStyle => weather_style_settings(out, state, assets),
                 Subpage::WeatherIcons => weather_icon_settings(out, state, assets),
                 Subpage::Attributions => attributions(out, state, assets),
+                Subpage::OnlineWallpapers => online_wallpapers_view(out, state, assets),
                 Subpage::Shortcuts => shortcut_settings(out, state, assets),
                 Subpage::Greeting => greeting_settings(out, state, assets),
                 Subpage::Clock => clock_settings(out, state, assets),
@@ -3495,6 +3987,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
             | Subpage::WeatherStyle
             | Subpage::WeatherIcons
             | Subpage::Attributions
+            | Subpage::OnlineWallpapers
             | Subpage::Shortcuts
             | Subpage::Greeting
             | Subpage::Clock
@@ -3743,6 +4236,27 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                     description: None,
                     selected: false,
                     chevron: false,
+                },
+            );
+            let online_label = if state.preferences.language == crate::i18n::Language::Pt {
+                "Wallpapers Online"
+            } else {
+                "Online Wallpapers"
+            };
+            let online_w = (assets.width(online_label, text(18., 600, 0.)) + 56.).min(260.);
+            row(
+                out,
+                state,
+                assets,
+                Row {
+                    target: Target::OpenOnlineWallpapers,
+                    rect: Rect::new(640., 164.8, online_w, 64.),
+                    title: online_label,
+                    icon: Some("image"),
+                    value: None,
+                    description: None,
+                    selected: false,
+                    chevron: true,
                 },
             );
             // Fixed actions sit above the gallery, without cutting off scrolling cards.

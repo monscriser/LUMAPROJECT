@@ -25,6 +25,7 @@ mod iptv_store;
 mod luna;
 mod markets;
 mod model;
+mod online_wallpapers;
 mod platform;
 mod preload;
 mod raster;
@@ -35,6 +36,7 @@ mod scroll_preview;
 mod sdl_events;
 mod state;
 mod storage;
+mod streaming_novidades;
 mod text_rendering;
 #[path = "tile-editor.rs"]
 mod tile_editor;
@@ -412,14 +414,43 @@ impl BackButton {
     }
 }
 
-/// The green button: released before HOLD it opens the favourites, held for HOLD it stars the focused title.
+/// The green button: released before HOLD it opens the favourites, held for HOLD it stars
+/// the focused title immediately (consuming the press so KeyUp does not reopen favourites).
 #[derive(Default)]
 struct GreenButton {
     pressed: Option<Instant>,
+    consumed: bool,
 }
 
 impl GreenButton {
-    const HOLD: Duration = Duration::from_secs(2);
+    const HOLD: Duration = Duration::from_millis(650);
+
+    fn down(&mut self, now: Instant) {
+        if self.pressed.is_none() {
+            self.pressed = Some(now);
+            self.consumed = false;
+        }
+    }
+
+    fn hold_ready(&mut self, now: Instant) -> bool {
+        if !self.consumed
+            && let Some(start) = self.pressed
+            && now.duration_since(start) >= Self::HOLD
+        {
+            self.consumed = true;
+            return true;
+        }
+        false
+    }
+
+    fn up(&mut self) -> Option<bool> {
+        let start = self.pressed.take()?;
+        let was_consumed = std::mem::take(&mut self.consumed);
+        if was_consumed {
+            return None;
+        }
+        Some(start.elapsed() >= Self::HOLD)
+    }
 }
 
 fn launch_app(state: &mut State, webos: bool, id: String, send: impl FnOnce(Request)) {
@@ -929,6 +960,10 @@ fn run() -> Result<(), String> {
         preload::set_image_cache(directory.join("image-cache"));
     }
     let mut state = State::new(initial_preferences);
+    if let Some(dir) = preferences_path.parent() {
+        state.set_novidades_cache_dir(dir.to_path_buf());
+        state.set_online_wallpapers_dir(dir.to_path_buf());
+    }
     state.warm_iptv_catalog();
     if let Some(version) = &options.test_update_version {
         eprintln!(
@@ -1767,6 +1802,19 @@ fn run() -> Result<(), String> {
         }
         let iptv_search_changed = state.iptv_search_tick();
         state.dirty |= iptv_search_changed;
+        if let Some(saved_effects) = state.online_wallpapers_tick() {
+            state.dirty = true;
+            running &= effects(
+                saved_effects,
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+        }
         let launches = state.take_iptv_launches();
         if !launches.is_empty() {
             running &= effects(
@@ -2158,13 +2206,17 @@ fn run() -> Result<(), String> {
                         {
                             pending.extend(state.request_random_favourite());
                         }
-                        // The green button is decided on release: a short press opens the favourites,
-                        // a press held for GreenButton::HOLD stars the focused title.
-                        _ if webos
-                            && i32::from(key) == sdl_events::WEBOS_GREEN_KEYCODE
-                            && !repeat =>
-                        {
-                            green_button.pressed = Some(Instant::now());
+                        // The green button: short press opens favourites; holding for HOLD (650 ms)
+                        // stars/unstars the focused title immediately with visual feedback.
+                        _ if webos && i32::from(key) == sdl_events::WEBOS_GREEN_KEYCODE => {
+                            let now = Instant::now();
+                            if !repeat {
+                                green_button.down(now);
+                            }
+                            if green_button.hold_ready(now) {
+                                pending.extend(state.green_release(true));
+                                cue = Some(Cue::Select);
+                            }
                         }
                         _ => {}
                     }
@@ -2172,8 +2224,7 @@ fn run() -> Result<(), String> {
                 Event::KeyUp {
                     keycode: Some(key), ..
                 } if webos && i32::from(key) == sdl_events::WEBOS_GREEN_KEYCODE => {
-                    if let Some(start) = green_button.pressed.take() {
-                        let long = start.elapsed() >= GreenButton::HOLD;
+                    if let Some(long) = green_button.up() {
                         pending.extend(state.green_release(long));
                         cue = Some(if long { Cue::Select } else { Cue::Back });
                     }
@@ -2372,6 +2423,23 @@ fn run() -> Result<(), String> {
         if back_button.held(Instant::now()) {
             press = None;
             let pending = state.back_press(true);
+            if state.preferences.ui_sounds && focused && visible && !scripted_input {
+                feedback.play(&sdl, Cue::Select);
+            }
+            running &= effects(
+                pending,
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+        }
+        if green_button.hold_ready(Instant::now()) {
+            press = None;
+            let pending = state.green_release(true);
             if state.preferences.ui_sounds && focused && visible && !scripted_input {
                 feedback.play(&sdl, Cue::Select);
             }
@@ -2843,6 +2911,7 @@ fn run() -> Result<(), String> {
             animation_wait(vsync, frame_started.elapsed())
         } else if press.is_some()
             || back_button.press.is_some()
+            || green_button.pressed.is_some()
             || options.frames.is_some()
             || assets.artwork.pending()
         {

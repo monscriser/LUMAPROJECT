@@ -59,6 +59,7 @@ fn ready() -> State {
     state.preferences.trending_movies.enabled = false;
     state.preferences.trending_series.enabled = false;
     state.preferences.trending_anime.enabled = false;
+    state.preferences.trending_doramas.enabled = false;
     state.set_inventory(demo_inventory(), None);
     state
 }
@@ -4313,13 +4314,16 @@ fn tmdb_rail_shows_a_rotating_window_of_posters_and_ok_searches_the_visible_titl
             .collect()
     };
     assert_eq!(titles(&state), ["Filme 0", "Filme 1", "Filme 2", "Filme 3"]);
-    // The next window wraps around the eight results: 4 to 7.
+    // After the initial boot window (rotation == 0), rotation >= 1 shuffles across the pool.
     state.tmdb_rotation = 1;
-    assert_eq!(titles(&state), ["Filme 4", "Filme 5", "Filme 6", "Filme 7"]);
+    let rotated = titles(&state);
+    assert_eq!(rotated.len(), 4);
+    assert_ne!(rotated, ["Filme 0", "Filme 1", "Filme 2", "Filme 3"]);
 
     let keys = state.tmdb_poster_keys(true);
     assert_eq!(keys.len(), 4);
-    assert_eq!(keys[0], "tmdb-poster:w342/poster4.jpg");
+    let expected_first = state.tmdb_cards(section)[0].poster.clone().unwrap();
+    assert_eq!(keys[0], expected_first);
     assert!(state.tmdb_poster_keys(false).is_empty());
 
     let rail_targets: Vec<Target> = controls(&state)
@@ -4344,12 +4348,12 @@ fn tmdb_rail_shows_a_rotating_window_of_posters_and_ok_searches_the_visible_titl
             .tmdb_movie_card
             .as_ref()
             .map(|card| card.title.as_str()),
-        Some("Filme 5")
+        Some(rotated[1].as_str())
     );
     // Play, on that banner, searches the title and opens the search for it.
     state.activate();
     assert!(state.iptv_search.open);
-    assert_eq!(state.iptv_search.query, "Filme 5");
+    assert_eq!(state.iptv_search.query, rotated[1]);
     assert_eq!(state.focus, Target::UniversalSearch);
     assert!(state.iptv_search.focus_first);
 }

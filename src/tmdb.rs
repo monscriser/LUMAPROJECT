@@ -4,8 +4,29 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ureq::Agent;
+
+/// Formats a UTC calendar date (`YYYY-MM-DD`) `days_ago` days before today.
+/// Uses Howard Hinnant's civil-from-days algorithm with zero external dependencies.
+fn utc_date_days_ago(days_ago: u64) -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .saturating_sub(days_ago.saturating_mul(86_400));
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
 
 pub const TMDB_BASE_URL: &str = "https://api.themoviedb.org/3";
 pub const TMDB_IMAGE_BASE: &str = "https://image.tmdb.org/t/p";
@@ -123,6 +144,10 @@ pub enum TmdbRequest {
         page: u32,
         respond: mpsc::Sender<Result<TmdbResponse<TmdbTvShow>, String>>,
     },
+    GetDoramas {
+        page: u32,
+        respond: mpsc::Sender<Result<TmdbResponse<TmdbTvShow>, String>>,
+    },
     GetSeasons {
         tv_id: u32,
         respond: mpsc::Sender<Result<Vec<TmdbSeason>, String>>,
@@ -232,6 +257,10 @@ impl TmdbClient {
                 }
                 TmdbRequest::GetAnime { page, respond } => {
                     let result = Self::do_get_anime(&agent, &config, &tv_cache, page);
+                    let _ = respond.send(result);
+                }
+                TmdbRequest::GetDoramas { page, respond } => {
+                    let result = Self::do_get_doramas(&agent, &config, &tv_cache, page);
                     let _ = respond.send(result);
                 }
                 TmdbRequest::GetSeasons { tv_id, respond } => {
@@ -498,15 +527,33 @@ impl TmdbClient {
         tv_cache: &TvCache,
         page: u32,
     ) -> Result<TmdbResponse<TmdbTvShow>, String> {
+        let weekly = page == 1;
+        let gte = utc_date_days_ago(30);
+        let lte = utc_date_days_ago(0);
         let key = Self::cache_key(
             "/discover/tv",
             &[
                 ("with_genres", "16".to_string()),
                 ("with_origin_country", "JP".to_string()),
                 ("page", page.to_string()),
+                ("weekly", if weekly { gte.clone() } else { String::new() }),
                 ("sort_by", "popularity.desc".to_string()),
             ],
         );
+
+        let build_url = |use_weekly: bool| {
+            if use_weekly {
+                format!(
+                    "{}/discover/tv?with_genres=16&with_origin_country=JP&air_date.gte={}&air_date.lte={}&sort_by=popularity.desc&page={}",
+                    TMDB_BASE_URL, gte, lte, page
+                )
+            } else {
+                format!(
+                    "{}/discover/tv?with_genres=16&with_origin_country=JP&sort_by=popularity.desc&page={}",
+                    TMDB_BASE_URL, page
+                )
+            }
+        };
 
         if let Some((cached, is_stale)) = Self::get_cached(tv_cache, &key) {
             if is_stale {
@@ -514,13 +561,18 @@ impl TmdbClient {
                 let config_clone = config.clone();
                 let cache_clone = tv_cache.clone();
                 let key_clone = key.clone();
-                let page_clone = page;
+                let url = build_url(weekly);
+                let fallback_url = build_url(false);
                 std::thread::spawn(move || {
-                    let url = format!(
-                        "{}/discover/tv?with_genres=16&with_origin_country=JP&sort_by=popularity.desc&page={}",
-                        TMDB_BASE_URL, page_clone
-                    );
-                    if let Ok(result) = Self::do_request(&agent_clone, &config_clone, &url) {
+                    let res = Self::do_request::<TmdbResponse<TmdbTvShow>>(
+                        &agent_clone,
+                        &config_clone,
+                        &url,
+                    )
+                    .ok()
+                    .filter(|r| !weekly || r.results.len() >= 4)
+                    .or_else(|| Self::do_request(&agent_clone, &config_clone, &fallback_url).ok());
+                    if let Some(result) = res {
                         Self::set_cache(&cache_clone, key_clone, result);
                     }
                 });
@@ -528,11 +580,85 @@ impl TmdbClient {
             return Ok(cached);
         }
 
-        let url = format!(
-            "{}/discover/tv?with_genres=16&with_origin_country=JP&sort_by=popularity.desc&page={}",
-            TMDB_BASE_URL, page
+        let primary_url = build_url(weekly);
+        let result: TmdbResponse<TmdbTvShow> =
+            match Self::do_request::<TmdbResponse<TmdbTvShow>>(agent, config, &primary_url) {
+                Ok(r) if !weekly || r.results.len() >= 4 => r,
+                _ => Self::do_request(agent, config, &build_url(false))?,
+            };
+
+        Self::set_cache(tv_cache, key, result.clone());
+        Ok(result)
+    }
+
+    fn do_get_doramas(
+        agent: &Agent,
+        config: &Arc<Mutex<TmdbConfig>>,
+        tv_cache: &TvCache,
+        page: u32,
+    ) -> Result<TmdbResponse<TmdbTvShow>, String> {
+        let watch_region = config
+            .lock()
+            .map(|c| c.region.clone())
+            .unwrap_or_else(|_| "BR".to_string());
+        let weekly = page == 1;
+        let gte = utc_date_days_ago(45);
+        let lte = utc_date_days_ago(0);
+        let key = Self::cache_key(
+            "/discover/tv/doramas",
+            &[
+                ("provider", "8".to_string()),
+                ("watch_region", watch_region.clone()),
+                ("page", page.to_string()),
+                ("weekly", if weekly { gte.clone() } else { String::new() }),
+            ],
         );
-        let result: TmdbResponse<TmdbTvShow> = Self::do_request(agent, config, &url)?;
+
+        let build_url = |use_weekly: bool| {
+            if use_weekly {
+                format!(
+                    "{}/discover/tv?with_watch_providers=8&watch_region={}&with_original_language=ko&without_genres=16&air_date.gte={}&air_date.lte={}&sort_by=popularity.desc&page={}",
+                    TMDB_BASE_URL, watch_region, gte, lte, page
+                )
+            } else {
+                format!(
+                    "{}/discover/tv?with_watch_providers=8&watch_region={}&with_original_language=ko&without_genres=16&sort_by=popularity.desc&page={}",
+                    TMDB_BASE_URL, watch_region, page
+                )
+            }
+        };
+
+        if let Some((cached, is_stale)) = Self::get_cached(tv_cache, &key) {
+            if is_stale {
+                let agent_clone = agent.clone();
+                let config_clone = config.clone();
+                let cache_clone = tv_cache.clone();
+                let key_clone = key.clone();
+                let url = build_url(weekly);
+                let fallback_url = build_url(false);
+                std::thread::spawn(move || {
+                    let res = Self::do_request::<TmdbResponse<TmdbTvShow>>(
+                        &agent_clone,
+                        &config_clone,
+                        &url,
+                    )
+                    .ok()
+                    .filter(|r| !weekly || r.results.len() >= 4)
+                    .or_else(|| Self::do_request(&agent_clone, &config_clone, &fallback_url).ok());
+                    if let Some(result) = res {
+                        Self::set_cache(&cache_clone, key_clone, result);
+                    }
+                });
+            }
+            return Ok(cached);
+        }
+
+        let primary_url = build_url(weekly);
+        let result: TmdbResponse<TmdbTvShow> =
+            match Self::do_request::<TmdbResponse<TmdbTvShow>>(agent, config, &primary_url) {
+                Ok(r) if !weekly || r.results.len() >= 4 => r,
+                _ => Self::do_request(agent, config, &build_url(false))?,
+            };
 
         Self::set_cache(tv_cache, key, result.clone());
         Ok(result)
@@ -700,6 +826,14 @@ impl TmdbClient {
         rx.recv().map_err(|_| "Worker thread dead")?
     }
 
+    pub fn get_doramas(&self, page: u32) -> Result<TmdbResponse<TmdbTvShow>, String> {
+        let (tx, rx) = mpsc::channel();
+        self.sender
+            .send(TmdbRequest::GetDoramas { page, respond: tx })
+            .map_err(|_| "Worker thread dead")?;
+        rx.recv().map_err(|_| "Worker thread dead")?
+    }
+
     pub fn get_seasons(&self, tv_id: u32) -> Result<Vec<TmdbSeason>, String> {
         let (tx, rx) = mpsc::channel();
         self.sender
@@ -759,16 +893,18 @@ pub enum TmdbSection {
     TopRatedSeries,
     UpcomingMovies,
     TrendingAnime,
+    TrendingDoramas,
 }
 
 impl TmdbSection {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::TrendingMovies,
         Self::TrendingSeries,
         Self::TopRatedMovies,
         Self::TopRatedSeries,
         Self::UpcomingMovies,
         Self::TrendingAnime,
+        Self::TrendingDoramas,
     ];
 
     pub const fn index(self) -> usize {
@@ -779,6 +915,7 @@ impl TmdbSection {
             Self::TopRatedSeries => 3,
             Self::UpcomingMovies => 4,
             Self::TrendingAnime => 5,
+            Self::TrendingDoramas => 6,
         }
     }
 
@@ -790,6 +927,7 @@ impl TmdbSection {
             Self::TopRatedSeries => crate::model::HomeWidget::TopRatedSeries,
             Self::UpcomingMovies => crate::model::HomeWidget::UpcomingMovies,
             Self::TrendingAnime => crate::model::HomeWidget::TrendingAnime,
+            Self::TrendingDoramas => crate::model::HomeWidget::TrendingDoramas,
         }
     }
 }
@@ -923,6 +1061,9 @@ impl TmdbService {
                                 }
                                 TmdbSection::TrendingAnime => {
                                     client.get_anime(page).map(TmdbItems::Series)
+                                }
+                                TmdbSection::TrendingDoramas => {
+                                    client.get_doramas(page).map(TmdbItems::Series)
                                 }
                             };
                             (request_id, section, page, config, result)

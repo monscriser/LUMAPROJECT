@@ -148,6 +148,12 @@ pub enum Target {
     IptvNext(usize),
     /// A TMDB rail card: the rail's section index, then the card's slot in its window.
     TmdbCard(usize, usize),
+    /// A category filter pill in the Streaming Novidades tab (index into active categories).
+    NovidadeCategory(usize),
+    /// A card in the Streaming Novidades tab (slot index in the current 4-card window).
+    NovidadeCard(usize),
+    /// Manual refresh button in the Novidades da Semana header (respects API rate limits).
+    RefreshNovidades,
     /// TMDB detail view for a specific movie/series/anime.
     TmdbDetail {
         section: usize,
@@ -219,6 +225,12 @@ pub enum Target {
     TileTest(String),
     TileRemove(String),
     TileEditor,
+    OpenOnlineWallpapers,
+    RestoreDefaultWallpaper,
+    WallpaperGalleryTab(usize),
+    WallpaperCategory(usize),
+    OnlineWallpaperCard(usize),
+    DeleteSavedWallpaper(usize),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -301,6 +313,7 @@ pub enum Subpage {
     DateFormat,
     Weather,
     Shortcuts,
+    OnlineWallpapers,
     Clock,
     ClockFormat,
     TimeFormat,
@@ -550,19 +563,33 @@ fn merge_tmdb_pool(state: &mut TmdbSectionState, items: crate::tmdb::TmdbItems) 
     }
 }
 
-/// The window of `items` shown at `rotation`: up to TMDB_CARDS items from an offset that moves
-/// one window per rotation and wraps around the results.
-fn tmdb_window<T, U>(items: &[T], rotation: usize, card: impl Fn(&T) -> U) -> Vec<U> {
+/// The window of `items` shown at `rotation`:
+/// - At `rotation == 0` (first boot of the TV), always shows the first TMDB_CARDS weekly releases.
+/// - For `rotation >= 1`, alternates with a deterministic session-seeded shuffle so the rail keeps
+///   cycling through fresh titles instead of repeating the same items.
+fn tmdb_window<T, U>(items: &[T], rotation: usize, seed: u64, card: impl Fn(&T) -> U) -> Vec<U> {
     if items.is_empty() {
         return Vec::new();
     }
-    let offset = rotation.wrapping_mul(TMDB_CARDS) % items.len();
-    items
+    let count = TMDB_CARDS.min(items.len());
+    if rotation == 0 || items.len() <= TMDB_CARDS {
+        return items.iter().take(count).map(card).collect();
+    }
+    // Deterministic Fisher-Yates permutation seeded by session boot seed, then window by rotation.
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    let mut rng = seed ^ 0x9e37_79b9_7f4a_7c15;
+    for i in (1..order.len()).rev() {
+        rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let j = (rng as usize) % (i + 1);
+        order.swap(i, j);
+    }
+    let offset = (rotation - 1).wrapping_mul(TMDB_CARDS) % order.len();
+    order
         .iter()
         .cycle()
         .skip(offset)
-        .take(TMDB_CARDS.min(items.len()))
-        .map(card)
+        .take(count)
+        .map(|&idx| card(&items[idx]))
         .collect()
 }
 
@@ -587,13 +614,15 @@ pub struct State {
     pub extra_weather: Vec<weather::Weather>,
     pub markets: crate::markets::Markets,
     pub tmdb_service: crate::tmdb::TmdbService,
-    pub tmdb_sections: [TmdbSectionState; 6],
+    pub tmdb_sections: [TmdbSectionState; 7],
     /// Advances every TMDB_ROTATE_EVERY; each rail shows the window at this rotation.
     pub tmdb_rotation: usize,
+    /// Per-session random seed used when rotating TMDB rails after the initial boot window.
+    pub tmdb_shuffle_seed: u64,
     /// Per rail: the first TMDB page of its pool, the next page to add, and the last page allowed.
-    pub tmdb_pool_first: [u32; 6],
-    pub tmdb_pool_next: [u32; 6],
-    pub tmdb_pool_last: [u32; 6],
+    pub tmdb_pool_first: [u32; 7],
+    pub tmdb_pool_next: [u32; 7],
+    pub tmdb_pool_last: [u32; 7],
     tmdb_rotated_at: Instant,
     pub tmdb_posters: crate::tmdb_images::PosterCache,
     /// TMDB detail view state: seasons for the selected series/anime.
@@ -625,6 +654,31 @@ pub struct State {
     pub tmdb_iptv_config: Option<crate::iptv_search::IptvSearchConfig>,
     pub tmdb_iptv_next_id: u64,
     pub iptv_search: IptvSearchState,
+    pub novidades_service: crate::streaming_novidades::StreamingNovidadesService,
+    pub novidades_releases: Vec<crate::streaming_novidades::StreamingRelease>,
+    pub novidades_matched: Vec<crate::streaming_novidades::MatchedNovidade>,
+    pub novidades_category_idx: usize,
+    pub novidades_scroll: usize,
+    pub novidades_loading: bool,
+    pub novidades_error: Option<String>,
+    pub novidades_last_updated_secs: Option<u64>,
+    novidades_fetched_at: Option<Instant>,
+    novidades_manual_at: Option<u64>,
+    novidades_visible: bool,
+    novidades_needs_cross: bool,
+    novidades_cross_inflight: bool,
+    novidades_last_iptv: Option<crate::iptv_search::IptvSearchConfig>,
+    novidades_cache_dir: Option<std::path::PathBuf>,
+    pub online_wp_service: crate::online_wallpapers::OnlineWallpaperService,
+    pub online_wp_dir: Option<std::path::PathBuf>,
+    pub online_wp_tab: crate::online_wallpapers::GalleryTab,
+    pub online_wp_category: crate::online_wallpapers::WallpaperCategory,
+    pub online_wp_items: Vec<crate::online_wallpapers::OnlineWallpaperItem>,
+    pub online_wp_saved: Vec<crate::online_wallpapers::SavedWallpaper>,
+    pub online_wp_storage: crate::online_wallpapers::StorageUsage,
+    pub online_wp_loading: bool,
+    pub online_wp_downloading: Option<String>,
+    pub online_wp_error: Option<String>,
     tmdb_applied_config: crate::tmdb::TmdbConfig,
     pub page: Page,
     pub focus: Target,
@@ -707,9 +761,13 @@ impl State {
             tmdb_service: crate::tmdb::TmdbService::new(),
             tmdb_sections: std::array::from_fn(|_| TmdbSectionState::Idle),
             tmdb_rotation: 0,
-            tmdb_pool_first: [1; 6],
-            tmdb_pool_next: [0; 6],
-            tmdb_pool_last: [0; 6],
+            tmdb_shuffle_seed: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(1),
+            tmdb_pool_first: [1; 7],
+            tmdb_pool_next: [0; 7],
+            tmdb_pool_last: [0; 7],
             tmdb_rotated_at: Instant::now(),
             tmdb_posters: Default::default(),
             tmdb_detail_seasons: Vec::new(),
@@ -728,6 +786,31 @@ impl State {
             tmdb_iptv_config: None,
             tmdb_iptv_next_id: 0,
             iptv_search: IptvSearchState::default(),
+            novidades_service: crate::streaming_novidades::StreamingNovidadesService::new(),
+            novidades_releases: Vec::new(),
+            novidades_matched: Vec::new(),
+            novidades_category_idx: 0,
+            novidades_scroll: 0,
+            novidades_loading: false,
+            novidades_error: None,
+            novidades_last_updated_secs: None,
+            novidades_fetched_at: None,
+            novidades_manual_at: None,
+            novidades_visible: true,
+            novidades_needs_cross: false,
+            novidades_cross_inflight: false,
+            novidades_last_iptv: None,
+            novidades_cache_dir: None,
+            online_wp_service: crate::online_wallpapers::OnlineWallpaperService::new(),
+            online_wp_dir: None,
+            online_wp_tab: crate::online_wallpapers::GalleryTab::Explore,
+            online_wp_category: crate::online_wallpapers::WallpaperCategory::Nature,
+            online_wp_items: Vec::new(),
+            online_wp_saved: Vec::new(),
+            online_wp_storage: crate::online_wallpapers::StorageUsage::default(),
+            online_wp_loading: false,
+            online_wp_downloading: None,
+            online_wp_error: None,
             tmdb_applied_config,
             query: String::new(),
             filter: 0,
@@ -861,20 +944,25 @@ impl State {
                             && (!available || self.tmdb_iptv_has(&movie.title))
                     })
                     .collect();
-                tmdb_window(&movies, self.tmdb_rotation, |movie| TmdbCard {
-                    title: movie.title.clone(),
-                    year: movie.release_date.get(..4).unwrap_or_default().to_owned(),
-                    rating: movie.vote_average,
-                    poster: movie
-                        .poster_path
-                        .as_deref()
-                        .and_then(crate::tmdb_images::key),
-                    tmdb_id: movie.id,
-                    media_type,
-                    poster_path: movie.poster_path.clone(),
-                    backdrop_path: movie.backdrop_path.clone(),
-                    overview: movie.overview.clone(),
-                })
+                tmdb_window(
+                    &movies,
+                    self.tmdb_rotation,
+                    self.tmdb_shuffle_seed,
+                    |movie| TmdbCard {
+                        title: movie.title.clone(),
+                        year: movie.release_date.get(..4).unwrap_or_default().to_owned(),
+                        rating: movie.vote_average,
+                        poster: movie
+                            .poster_path
+                            .as_deref()
+                            .and_then(crate::tmdb_images::key),
+                        tmdb_id: movie.id,
+                        media_type,
+                        poster_path: movie.poster_path.clone(),
+                        backdrop_path: movie.backdrop_path.clone(),
+                        overview: movie.overview.clone(),
+                    },
+                )
             }
             TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Series(response)) => {
                 let media_type = match section {
@@ -889,19 +977,21 @@ impl State {
                         show.poster_path.is_some() && (!available || self.tmdb_iptv_has(&show.name))
                     })
                     .collect();
-                tmdb_window(&shows, self.tmdb_rotation, |show| TmdbCard {
-                    title: show.name.clone(),
-                    year: show.first_air_date.get(..4).unwrap_or_default().to_owned(),
-                    rating: show.vote_average,
-                    poster: show
-                        .poster_path
-                        .as_deref()
-                        .and_then(crate::tmdb_images::key),
-                    tmdb_id: show.id,
-                    media_type,
-                    poster_path: show.poster_path.clone(),
-                    backdrop_path: show.backdrop_path.clone(),
-                    overview: show.overview.clone(),
+                tmdb_window(&shows, self.tmdb_rotation, self.tmdb_shuffle_seed, |show| {
+                    TmdbCard {
+                        title: show.name.clone(),
+                        year: show.first_air_date.get(..4).unwrap_or_default().to_owned(),
+                        rating: show.vote_average,
+                        poster: show
+                            .poster_path
+                            .as_deref()
+                            .and_then(crate::tmdb_images::key),
+                        tmdb_id: show.id,
+                        media_type,
+                        poster_path: show.poster_path.clone(),
+                        backdrop_path: show.backdrop_path.clone(),
+                        overview: show.overview.clone(),
+                    }
                 })
             }
             _ => Vec::new(),
@@ -1006,6 +1096,33 @@ impl State {
                 .copied()
                 .and_then(|kind| self.favorite_cards(kind).into_iter().nth(slot)),
             Target::TmdbMoviePlay => self.tmdb_movie_card.clone(),
+            Target::TmdbDetail { .. } | Target::TmdbSeason(_) | Target::TmdbEpisode(_) => {
+                self.tmdb_detail_item.clone()
+            }
+            Target::NovidadeCard(slot) => {
+                self.novidades_window_items().get(slot).and_then(|item| {
+                    let tmdb_id = item.release.tmdb_id?;
+                    let media_type = match item.release.media_type {
+                        crate::streaming_novidades::ReleaseMediaType::Movie => {
+                            TmdbCardMediaType::Movie
+                        }
+                        crate::streaming_novidades::ReleaseMediaType::Series => {
+                            TmdbCardMediaType::Series
+                        }
+                    };
+                    Some(TmdbCard {
+                        title: item.release.title.clone(),
+                        year: item.release.year.map(|y| y.to_string()).unwrap_or_default(),
+                        rating: 0.,
+                        poster: item.release.poster_key.clone(),
+                        tmdb_id,
+                        media_type,
+                        poster_path: None,
+                        backdrop_path: None,
+                        overview: item.release.overview.clone(),
+                    })
+                })
+            }
             _ => None,
         };
         match card {
@@ -1022,6 +1139,10 @@ impl State {
     pub fn open_favorites(&mut self) -> Vec<Effect> {
         if matches!(self.overlay, Some(Overlay::TmdbFavorites { .. })) {
             return self.back();
+        }
+        // Close IPTV search/recents if it was open before opening favourites.
+        if self.iptv_search.open {
+            self.iptv_search.open = false;
         }
         // Another overlay (options, keyboard, recents) is open: the green key does nothing there.
         if self.overlay.is_some() {
@@ -1092,6 +1213,18 @@ impl State {
     /// The poster keys the TMDB art needs now: the Home rails on Home, the favourites' posters while
     /// the favourites overlay is open, and the movie banner's backdrop only while its banner is open.
     pub fn tmdb_poster_keys(&self, visible: bool) -> Vec<String> {
+        if visible
+            && self.page == Page::Settings
+            && self.subpage == Some(Subpage::OnlineWallpapers)
+            && self.online_wp_tab == crate::online_wallpapers::GalleryTab::Explore
+        {
+            return self
+                .online_wp_items
+                .iter()
+                .take(12)
+                .filter_map(|item| crate::tmdb_images::wallpaper_thumb_key(&item.thumb_url))
+                .collect();
+        }
         if !visible || self.page != Page::Home {
             return Vec::new();
         }
@@ -1128,7 +1261,185 @@ impl State {
         {
             keys.push(backdrop);
         }
+        if self.media == MediaTab::Novidades {
+            for item in self.novidades_window_items() {
+                if let Some(ref key) = item.release.poster_key {
+                    keys.push(key.clone());
+                }
+            }
+        }
         keys
+    }
+
+    pub fn set_novidades_cache_dir(&mut self, dir: std::path::PathBuf) {
+        self.novidades_cache_dir = Some(dir);
+    }
+
+    pub fn set_online_wallpapers_dir(&mut self, dir: std::path::PathBuf) {
+        self.online_wp_saved = crate::online_wallpapers::load_saved_list(&dir);
+        self.online_wp_storage = crate::online_wallpapers::measure_storage(&dir);
+        self.online_wp_dir = Some(dir);
+    }
+
+    pub fn online_wallpapers_tick(&mut self) -> Option<Vec<Effect>> {
+        let mut out_effects: Option<Vec<Effect>> = None;
+        while let Ok(ev) = self.online_wp_service.try_recv() {
+            match ev {
+                crate::online_wallpapers::OnlineWallpaperEvent::Catalog { category, result } => {
+                    if category == self.online_wp_category {
+                        self.online_wp_loading = false;
+                        match result {
+                            Ok(items) => {
+                                self.online_wp_items = items;
+                                self.online_wp_error = None;
+                            }
+                            Err(err) => {
+                                self.online_wp_items.clear();
+                                self.online_wp_error = Some(err);
+                            }
+                        }
+                        self.dirty = true;
+                    }
+                }
+                crate::online_wallpapers::OnlineWallpaperEvent::Downloaded { item: _, result } => {
+                    self.online_wp_downloading = None;
+                    match result {
+                        Ok((saved, usage)) => {
+                            self.online_wp_storage = usage;
+                            if let Some(ref dir) = self.online_wp_dir {
+                                self.online_wp_saved =
+                                    crate::online_wallpapers::load_saved_list(dir);
+                                // Register immediately in state.wallpapers so it works offline right away
+                                let wp_dir =
+                                    crate::online_wallpapers::wallpapers_root(dir).join(&saved.id);
+                                if !self.wallpapers.iter().any(|w| w.id == saved.id) {
+                                    self.wallpapers.insert(
+                                        0,
+                                        crate::wallpapers::Wallpaper {
+                                            id: saved.id.clone(),
+                                            directory: wp_dir,
+                                            has_original: false,
+                                            has_subtle: false,
+                                        },
+                                    );
+                                }
+                            }
+                            self.preferences.background = saved.id.clone();
+                            self.notify("Wallpaper baixado e aplicado!");
+                            out_effects = Some(vec![Effect::Save]);
+                        }
+                        Err(err) => {
+                            self.notify(err);
+                        }
+                    }
+                    self.dirty = true;
+                }
+            }
+        }
+        out_effects
+    }
+
+    pub fn novidades_categories(&self) -> Vec<crate::streaming_novidades::NovidadeCategory> {
+        crate::streaming_novidades::active_categories(&self.novidades_matched)
+    }
+
+    pub fn novidades_active_category(
+        &self,
+    ) -> Option<crate::streaming_novidades::NovidadeCategory> {
+        let cats = self.novidades_categories();
+        cats.get(self.novidades_category_idx)
+            .or_else(|| cats.first())
+            .copied()
+    }
+
+    pub fn novidades_category_items(&self) -> Vec<&crate::streaming_novidades::MatchedNovidade> {
+        match self.novidades_active_category() {
+            Some(cat) => {
+                crate::streaming_novidades::items_for_category(&self.novidades_matched, cat)
+            }
+            None => Vec::new(),
+        }
+    }
+
+    pub fn novidades_window_items(&self) -> Vec<&crate::streaming_novidades::MatchedNovidade> {
+        let all = self.novidades_category_items();
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let start = self.novidades_scroll.min(all.len().saturating_sub(1));
+        all.into_iter().skip(start).take(TMDB_CARDS).collect()
+    }
+
+    fn novidades_tick(&mut self, iptv_config: &crate::iptv_search::IptvSearchConfig) -> bool {
+        let mut changed = false;
+        let has_iptv = !iptv_config.server_url.trim().is_empty()
+            && !iptv_config.username.trim().is_empty()
+            && !iptv_config.password.is_empty();
+
+        // 1. Poll background streaming release fetcher (JustWatch BR + TMDB fallback)
+        while let Ok(reply) = self.novidades_service.try_recv() {
+            self.novidades_loading = false;
+            self.novidades_fetched_at = Some(Instant::now());
+            match reply {
+                Ok(res) => {
+                    self.novidades_releases = res.releases;
+                    self.novidades_last_updated_secs = Some(res.fetched_at_secs);
+                    self.novidades_error = None;
+                    self.novidades_needs_cross = true;
+                }
+                Err(err) => {
+                    // Keep last valid results when an API is unavailable
+                    if self.novidades_releases.is_empty() {
+                        self.novidades_error = Some(err);
+                    }
+                }
+            }
+            changed = true;
+        }
+
+        // 2. Trigger automatic 24h / boot refresh only when Home is visible (never during IPTV playback)
+        let should_fetch = has_iptv
+            && self.novidades_visible
+            && !self.novidades_loading
+            && self
+                .novidades_fetched_at
+                .is_none_or(|t| t.elapsed() >= crate::streaming_novidades::REFRESH_INTERVAL);
+        if should_fetch {
+            self.novidades_loading = true;
+            let key = self.preferences.tmdb_api_key.trim();
+            let api_key = (!key.is_empty()).then(|| key.to_owned());
+            self.novidades_service
+                .request(self.novidades_cache_dir.clone(), api_key, false);
+        }
+
+        // 3. Re-cross releases against IPTV whenever IPTV profile changes or new releases arrive
+        let current_opt = has_iptv.then(|| iptv_config.clone());
+        if self.novidades_last_iptv != current_opt {
+            self.novidades_last_iptv = current_opt.clone();
+            if !has_iptv {
+                self.novidades_matched.clear();
+                self.novidades_needs_cross = false;
+                changed = true;
+            } else if !self.novidades_releases.is_empty() {
+                self.novidades_needs_cross = true;
+            }
+        }
+
+        if self.novidades_needs_cross
+            && !self.novidades_cross_inflight
+            && !self.novidades_releases.is_empty()
+            && has_iptv
+        {
+            self.novidades_needs_cross = false;
+            self.novidades_cross_inflight = true;
+            let _ = self.iptv_search_service.request_cross_match(
+                0,
+                self.novidades_releases.clone(),
+                iptv_config.clone(),
+            );
+        }
+
+        changed
     }
 
     /// Moves the TMDB rails on to their next window once TMDB_ROTATE_EVERY has passed on Home.
@@ -1162,6 +1473,7 @@ impl State {
 
     /// Polls TMDB replies and starts requests for enabled Home widgets.
     pub fn tmdb_tick(&mut self, visible: bool) -> bool {
+        self.novidades_visible = visible;
         let config = tmdb_config(&self.preferences);
         let mut changed = false;
         if config != self.tmdb_applied_config {
@@ -1363,9 +1675,22 @@ impl State {
     /// Apply Xtream catalog replies on the SDL thread; network and catalog indexing stay on worker.
     pub fn iptv_search_tick(&mut self) -> bool {
         let config = iptv_search_config(&self.preferences);
-        let mut changed = false;
+        let mut changed = self.novidades_tick(&config);
         self.tmdb_iptv_pump();
         while let Ok(reply) = self.iptv_search_service.try_recv() {
+            if let Some(matched) = reply.matched_novidades {
+                self.novidades_cross_inflight = false;
+                if reply.config == config {
+                    self.novidades_matched = matched;
+                    let max_cat = self.novidades_categories().len().saturating_sub(1);
+                    if self.novidades_category_idx > max_cat {
+                        self.novidades_category_idx = 0;
+                    }
+                    self.novidades_scroll = 0;
+                    changed = true;
+                }
+                continue;
+            }
             if reply.request_id > TMDB_IPTV_CHECK_BASE {
                 if reply.config == config {
                     if let Ok(items) = &reply.result {
@@ -1944,7 +2269,11 @@ impl State {
     pub fn open_media(&mut self, media: MediaTab) {
         self.media = media;
         self.open(0);
-        self.focus = Target::Nav(self.page_index());
+        self.focus = if self.page == Page::Settings {
+            Target::Sidebar(self.section)
+        } else {
+            Target::Nav(self.page_index())
+        };
     }
 
     pub fn screen_off_response(
@@ -1992,7 +2321,11 @@ impl State {
             2 => Page::Settings,
             _ => Page::Home,
         };
-        self.focus = Target::Nav(self.page_index());
+        self.focus = if self.page == Page::Settings {
+            Target::Sidebar(self.section)
+        } else {
+            Target::Nav(self.page_index())
+        };
         self.scroll = 0.;
         if self.page == Page::Home {
             self.home_scroll = 0.;
@@ -2823,6 +3156,7 @@ impl State {
                 Target::WeatherIcons
             }
             Some(Subpage::Attributions) => Target::Attributions,
+            Some(Subpage::OnlineWallpapers) => Target::OpenOnlineWallpapers,
             Some(Subpage::Language) => Target::Setting(4),
             Some(Subpage::TextRendering) => Target::Setting(7),
             Some(Subpage::AppSorting) => {
@@ -3049,6 +3383,42 @@ impl State {
             return vec![];
         }
         if self.overlay.is_none() {
+            // Home: Down from the top Nav bar on Novidades goes directly to the category pills
+            // (or Refresh button if no categories yet), making navigation 100% fluid without needing Search.
+            if self.page == Page::Home
+                && self.media == MediaTab::Novidades
+                && matches!(self.focus, Target::Nav(_))
+                && matches!(direction, Direction::Down)
+            {
+                let target = if !self.novidades_categories().is_empty() {
+                    let idx = self
+                        .novidades_category_idx
+                        .min(self.novidades_categories().len() - 1);
+                    Target::NovidadeCategory(idx)
+                } else {
+                    Target::RefreshNovidades
+                };
+                self.focus(target, controls);
+                return vec![];
+            }
+            if self.page == Page::Home && self.focus == Target::RefreshNovidades {
+                match direction {
+                    Direction::Up => {
+                        self.focus(Target::Nav(MediaTab::Novidades.index()), controls);
+                        return vec![];
+                    }
+                    Direction::Down | Direction::Left => {
+                        if !self.novidades_categories().is_empty() {
+                            let idx = self
+                                .novidades_category_idx
+                                .min(self.novidades_categories().len() - 1);
+                            self.focus(Target::NovidadeCategory(idx), controls);
+                            return vec![];
+                        }
+                    }
+                    Direction::Right => {}
+                }
+            }
             // Home: Up from a dock app goes to the rail card above it, nearest to the app.
             if self.page == Page::Home
                 && matches!(direction, Direction::Up)
@@ -3057,7 +3427,8 @@ impl State {
             {
                 let (x, top) = (current.rect.center().0, current.rect.y);
                 if let Some(card) = home_nearest(controls, x, true, |c| {
-                    matches!(c.target, Target::TmdbCard(..)) && c.rect.y + c.rect.h <= top + 1.
+                    matches!(c.target, Target::TmdbCard(..) | Target::NovidadeCard(..))
+                        && c.rect.y + c.rect.h <= top + 1.
                 }) {
                     self.focus(card, controls);
                     return vec![];
@@ -3106,7 +3477,7 @@ impl State {
                     .map(|input| Target::Input(input.id.clone()))
                     .collect();
                 // Header order, left to right: inputs, content tabs, search, clock.
-                targets.extend((0..=MediaTab::ALL.len()).map(Target::Nav));
+                targets.extend((0..MediaTab::ALL.len()).map(Target::Nav));
                 targets.push(Target::UniversalSearch);
                 targets.push(Target::SettingsMenu);
                 let index = targets
@@ -3216,6 +3587,75 @@ impl State {
                         }
                     }
                     return vec![];
+                }
+            }
+            if self.page == Page::Home
+                && let Target::NovidadeCategory(idx) = self.focus
+            {
+                let count = self.novidades_categories().len();
+                if count > 0 {
+                    match direction {
+                        Direction::Left => {
+                            let prev = if idx == 0 { count - 1 } else { idx - 1 };
+                            self.novidades_category_idx = prev;
+                            self.novidades_scroll = 0;
+                            self.focus(Target::NovidadeCategory(prev), controls);
+                            return vec![];
+                        }
+                        Direction::Right => {
+                            let next = (idx + 1) % count;
+                            self.novidades_category_idx = next;
+                            self.novidades_scroll = 0;
+                            self.focus(Target::NovidadeCategory(next), controls);
+                            return vec![];
+                        }
+                        Direction::Up => {
+                            self.focus(Target::Nav(MediaTab::Novidades.index()), controls);
+                            return vec![];
+                        }
+                        Direction::Down => {
+                            if !self.novidades_window_items().is_empty() {
+                                self.focus(Target::NovidadeCard(0), controls);
+                                return vec![];
+                            }
+                        }
+                    }
+                }
+            }
+            if self.page == Page::Home
+                && let Target::NovidadeCard(slot) = self.focus
+            {
+                let total = self.novidades_category_items().len();
+                let visible_count = self.novidades_window_items().len();
+                if visible_count > 0 {
+                    match direction {
+                        Direction::Left => {
+                            if slot > 0 {
+                                self.focus(Target::NovidadeCard(slot - 1), controls);
+                            } else if self.novidades_scroll > 0 {
+                                self.novidades_scroll -= 1;
+                                self.dirty = true;
+                            }
+                            return vec![];
+                        }
+                        Direction::Right => {
+                            if slot + 1 < visible_count {
+                                self.focus(Target::NovidadeCard(slot + 1), controls);
+                            } else if self.novidades_scroll + visible_count < total {
+                                self.novidades_scroll += 1;
+                                self.dirty = true;
+                            }
+                            return vec![];
+                        }
+                        Direction::Up => {
+                            self.focus(
+                                Target::NovidadeCategory(self.novidades_category_idx),
+                                controls,
+                            );
+                            return vec![];
+                        }
+                        Direction::Down => {}
+                    }
                 }
             }
             if self.page == Page::Home
@@ -4677,6 +5117,84 @@ impl State {
                     },
                 ];
             }
+            Target::NovidadeCategory(idx) => {
+                let len = self.novidades_categories().len();
+                if idx < len {
+                    self.novidades_category_idx = idx;
+                    self.novidades_scroll = 0;
+                    self.dirty = true;
+                }
+                return vec![];
+            }
+            Target::RefreshNovidades => {
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                if self.novidades_loading {
+                    self.notify("Atualização já em andamento...");
+                    return vec![];
+                }
+                if let Some(last) = self.novidades_manual_at
+                    && now_secs.saturating_sub(last)
+                        < crate::streaming_novidades::MANUAL_REFRESH_COOLDOWN_SECS
+                {
+                    self.notify("Aguarde alguns minutos antes de atualizar novamente.");
+                    return vec![];
+                }
+                self.novidades_manual_at = Some(now_secs);
+                self.novidades_loading = true;
+                let key = self.preferences.tmdb_api_key.trim();
+                let api_key = (!key.is_empty()).then(|| key.to_owned());
+                self.novidades_service
+                    .request(self.novidades_cache_dir.clone(), api_key, true);
+                self.notify("Atualizando Novidades da Semana...");
+                self.dirty = true;
+                return vec![];
+            }
+            Target::NovidadeCard(slot) => {
+                let Some(item) = self.novidades_window_items().get(slot).cloned().cloned() else {
+                    return vec![];
+                };
+                if item.release.media_type == crate::streaming_novidades::ReleaseMediaType::Movie {
+                    self.remember_iptv(crate::iptv_search::IptvRecent {
+                        title: item.iptv_title.clone(),
+                        id: item.iptv_id.clone(),
+                        extension: item.iptv_extension.clone(),
+                        episode: None,
+                        icon: item.iptv_image.clone(),
+                    });
+                }
+                let params = match item.release.media_type {
+                    crate::streaming_novidades::ReleaseMediaType::Movie => {
+                        let mut p = serde_json::json!({
+                            "action": "play_movie",
+                            "movie_id": item.iptv_id,
+                            "title": item.iptv_title,
+                        });
+                        if let Some(ext) = item.iptv_extension {
+                            p["ext"] = serde_json::Value::String(ext);
+                        }
+                        if let Some(icon) = item.iptv_image {
+                            p["icon"] = serde_json::Value::String(icon);
+                        }
+                        p
+                    }
+                    crate::streaming_novidades::ReleaseMediaType::Series => serde_json::json!({
+                        "action": "play_series",
+                        "series_id": item.iptv_id,
+                        "title": item.iptv_title,
+                    }),
+                };
+                self.dirty = true;
+                return vec![
+                    Effect::Save,
+                    Effect::LaunchWithParams {
+                        id: "com.sharktie.iptv".into(),
+                        params,
+                    },
+                ];
+            }
             Target::TmdbApiKey(widget) => self.open_keyboard(TextField::TmdbApiKey(widget)),
             Target::MarketSymbol(kind) => self.open_keyboard(TextField::Market(kind)),
             Target::MarketCurrency => {
@@ -4774,6 +5292,106 @@ impl State {
                 self.focus = Target::AttributionText;
                 self.scroll = 0.;
                 self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+            }
+            Target::OpenOnlineWallpapers => {
+                self.subpage = Some(Subpage::OnlineWallpapers);
+                self.online_wp_tab = crate::online_wallpapers::GalleryTab::Explore;
+                self.focus = Target::WallpaperCategory(0);
+                self.scroll = 0.;
+                if let Some(ref dir) = self.online_wp_dir {
+                    self.online_wp_saved = crate::online_wallpapers::load_saved_list(dir);
+                    self.online_wp_storage = crate::online_wallpapers::measure_storage(dir);
+                }
+                if self.online_wp_items.is_empty() && !self.online_wp_loading {
+                    self.online_wp_loading = true;
+                    self.online_wp_service
+                        .fetch_category(self.online_wp_category);
+                }
+                self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+            }
+            Target::RestoreDefaultWallpaper => {
+                self.preferences.background = "midnight".to_string();
+                self.notify("Wallpaper padrão restaurado");
+                self.dirty = true;
+                return vec![Effect::Save];
+            }
+            Target::WallpaperGalleryTab(idx) => {
+                self.online_wp_tab = if idx == 0 {
+                    crate::online_wallpapers::GalleryTab::Explore
+                } else {
+                    crate::online_wallpapers::GalleryTab::MyWallpapers
+                };
+                self.scroll = 0.;
+                if self.online_wp_tab == crate::online_wallpapers::GalleryTab::MyWallpapers
+                    && let Some(ref dir) = self.online_wp_dir
+                {
+                    self.online_wp_saved = crate::online_wallpapers::load_saved_list(dir);
+                    self.online_wp_storage = crate::online_wallpapers::measure_storage(dir);
+                }
+                self.dirty = true;
+            }
+            Target::WallpaperCategory(idx) => {
+                if let Some(&cat) = crate::online_wallpapers::WallpaperCategory::ALL.get(idx) {
+                    self.online_wp_category = cat;
+                    self.online_wp_items.clear();
+                    self.online_wp_error = None;
+                    self.online_wp_loading = true;
+                    self.scroll = 0.;
+                    self.online_wp_service.fetch_category(cat);
+                    self.dirty = true;
+                }
+            }
+            Target::OnlineWallpaperCard(idx) => match self.online_wp_tab {
+                crate::online_wallpapers::GalleryTab::Explore => {
+                    if let Some(item) = self.online_wp_items.get(idx).cloned()
+                        && let Some(dir) = self.online_wp_dir.clone()
+                    {
+                        let custom_id = crate::online_wallpapers::wallpaper_custom_id(&item.id);
+                        if self.online_wp_saved.iter().any(|w| w.id == custom_id) {
+                            self.preferences.background = custom_id;
+                            self.notify("Wallpaper aplicado (offline)!");
+                            self.dirty = true;
+                            return vec![Effect::Save];
+                        }
+                        if self.online_wp_downloading.is_none() {
+                            self.online_wp_downloading = Some(item.id.clone());
+                            self.notify("Baixando wallpaper (1920×1080 JPEG)...");
+                            self.online_wp_service.download(
+                                dir,
+                                item,
+                                self.preferences.background.clone(),
+                            );
+                        }
+                    }
+                }
+                crate::online_wallpapers::GalleryTab::MyWallpapers => {
+                    if let Some(saved) = self.online_wp_saved.get(idx) {
+                        self.preferences.background = saved.id.clone();
+                        self.notify("Wallpaper aplicado!");
+                        self.dirty = true;
+                        return vec![Effect::Save];
+                    }
+                }
+            },
+            Target::DeleteSavedWallpaper(idx) => {
+                if let Some(saved) = self.online_wp_saved.get(idx).cloned()
+                    && let Some(ref dir) = self.online_wp_dir
+                {
+                    match crate::online_wallpapers::delete_saved_wallpaper(
+                        dir,
+                        &saved.id,
+                        &self.preferences.background,
+                    ) {
+                        Ok(usage) => {
+                            self.online_wp_storage = usage;
+                            self.online_wp_saved = crate::online_wallpapers::load_saved_list(dir);
+                            self.wallpapers.retain(|w| w.id != saved.id);
+                            self.notify("Wallpaper excluído");
+                        }
+                        Err(err) => self.notify(err),
+                    }
+                    self.dirty = true;
+                }
             }
             Target::AttributionText => {}
             Target::WeatherQuery => self.open_keyboard(TextField::Location),
@@ -5366,7 +5984,8 @@ impl State {
                         | Subpage::AppDrawer
                         | Subpage::Weather
                         | Subpage::Shortcuts
-                        | Subpage::Attributions,
+                        | Subpage::Attributions
+                        | Subpage::OnlineWallpapers,
                     ) => {
                         return vec![];
                     }

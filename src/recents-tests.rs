@@ -416,7 +416,7 @@ fn home_header_has_inputs_clock_content_tabs_and_search() {
         .into_iter()
         .filter(|control| control.rect.y < 120.)
         .collect();
-    // Inputs, the clock, the four tabs (three content tabs and Settings) and the search lupa.
+    // Inputs, the clock, the content tabs and the search lupa (no Settings tab in the header).
     assert_eq!(
         header.len(),
         state
@@ -427,7 +427,6 @@ fn home_header_has_inputs_clock_content_tabs_and_search() {
             .count()
             + 1
             + crate::model::MediaTab::ALL.len()
-            + 1
             + 1
     );
     assert!(header.iter().all(|control| matches!(
