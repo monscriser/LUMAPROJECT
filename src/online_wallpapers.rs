@@ -315,6 +315,7 @@ pub enum OnlineWallpaperEvent {
         result: Result<Vec<OnlineWallpaperItem>, String>,
     },
     Downloaded {
+        #[allow(dead_code)]
         item: OnlineWallpaperItem,
         result: Result<(SavedWallpaper, StorageUsage), String>,
     },

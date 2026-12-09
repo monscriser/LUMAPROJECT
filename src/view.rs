@@ -1655,27 +1655,6 @@ fn novidades_panel(out: &mut Scene, state: &State, assets: &Assets, cell: Rect) 
             false,
         );
     }
-    let refresh_label = if state.novidades_loading {
-        if pt { "Atualizando..." } else { "Updating..." }
-    } else if pt {
-        "Atualizar"
-    } else {
-        "Refresh"
-    };
-    let rw = (assets.width(refresh_label, text(13., 600, 0.)) + 24.).max(92.);
-    let r_rect = Rect::new(cell.x + cell.w - rw - 12., cell.y + 3., rw, 26.);
-    out.shape(r_rect, 13., c(0x24292f, 0.85));
-    if state.focus == Target::RefreshNovidades {
-        out.border(r_rect, 13., 2.5, WHITE);
-    }
-    out.text(
-        refresh_label,
-        Rect::new(r_rect.x + 10., r_rect.y + 5., r_rect.w - 20., 18.),
-        text(13., 600, 0.),
-        WHITE,
-        false,
-    );
-    out.control(Target::RefreshNovidades, r_rect, false);
 
     if cats.is_empty() {
         let msg = if state.preferences.iptv_server_url.trim().is_empty() {
@@ -1765,76 +1744,38 @@ fn novidades_panel(out: &mut Scene, state: &State, assets: &Assets, cell: Rect) 
             out.cover_image(key.clone(), rect, 8.);
         }
 
-        // Top-left platform badge
-        if let Some(platform) = item.release.platforms.first() {
-            let (r, g, b) = platform.badge_color();
-            let p_label = platform.label();
-            let bw = (assets.width(p_label, text(11., 700, 0.)) + 14.).min(rect.w * 0.62);
-            let badge = Rect::new(rect.x + 6., rect.y + 6., bw, 20.);
-            let hex = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-            out.shape(badge, 6., c(hex, 0.92));
-            out.text(
-                p_label,
-                Rect::new(badge.x + 6., badge.y + 3., badge.w - 12., 15.),
-                text(11., 700, 0.),
-                WHITE,
-                false,
-            );
-        }
-
-        // Top-right real catalog entry date badge (+ NOVO indicator when added today/yesterday)
-        let date_raw = crate::streaming_novidades::format_added_badge(&item.release.added_date, pt);
-        let date_label = if item.release.days_ago <= 1 {
-            format!("NOVO · {date_raw}")
-        } else {
-            date_raw
-        };
-        let dw = (assets.width(&date_label, text(11., 700, 0.)) + 12.).min(rect.w * 0.48);
-        let d_rect = Rect::new(rect.x + rect.w - dw - 6., rect.y + 6., dw, 20.);
-        out.shape(
-            d_rect,
-            6.,
-            if item.release.days_ago <= 1 {
-                c(0x16a34a, 0.92)
-            } else {
-                c(0x0b0d10, 0.84)
-            },
-        );
-        out.text(
-            date_label,
-            Rect::new(d_rect.x + 6., d_rect.y + 3., d_rect.w - 12., 15.),
-            text(11., 700, 0.),
-            WHITE,
-            false,
-        );
-
-        // Bottom title + season/year scrim
-        let band = Rect::new(rect.x, rect.y + rect.h - 54., rect.w, 54.);
-        out.shape(band, 8., c(0x0b0d10, 0.82));
+        // Bottom title + platform + season/date scrim (clean poster with no floating boxes on top)
+        let band = Rect::new(rect.x, rect.y + rect.h - 56., rect.w, 56.);
+        out.shape(band, 8., c(0x0b0d10, 0.84));
         let (title_fit, title_style) =
-            assets.fit_line(&item.release.title, text(14., 650, 0.), rect.w - 16., 11.);
+            assets.fit_line(&item.release.title, text(15., 650, 0.), rect.w - 16., 12.);
         out.text(
             title_fit,
-            Rect::new(band.x + 8., band.y + 6., band.w - 16., 20.),
+            Rect::new(band.x + 8., band.y + 6., band.w - 16., 22.),
             title_style,
             WHITE,
             false,
         );
-        let subtitle = match (item.release.season_number, item.release.year) {
-            (Some(s), Some(y)) => format!("T{s} · {y}"),
-            (Some(s), None) => format!("Temporada {s}"),
-            (None, Some(y)) => y.to_string(),
-            (None, None) => String::new(),
+        let plat = item
+            .release
+            .platforms
+            .first()
+            .map(|p| p.label())
+            .unwrap_or("Streaming");
+        let date_raw = crate::streaming_novidades::format_added_badge(&item.release.added_date, pt);
+        let subtitle = match item.release.season_number {
+            Some(s) => format!("{plat} · T{s} · {date_raw}"),
+            None => format!("{plat} · {date_raw}"),
         };
-        if !subtitle.is_empty() {
-            out.text(
-                subtitle,
-                Rect::new(band.x + 8., band.y + 28., band.w - 16., 18.),
-                text(12., 500, 0.),
-                c(0xf5f5f5, 0.78),
-                false,
-            );
-        }
+        let (sub_fit, sub_style) =
+            assets.fit_line(&subtitle, text(12., 500, 0.), rect.w - 16., 11.);
+        out.text(
+            sub_fit,
+            Rect::new(band.x + 8., band.y + 30., band.w - 16., 20.),
+            sub_style,
+            c(0xf5f5f5, 0.78),
+            false,
+        );
 
         let target = Target::NovidadeCard(slot);
         if state.focus == target {
@@ -4243,14 +4184,13 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
             } else {
                 "Online Wallpapers"
             };
-            let online_w = (assets.width(online_label, text(18., 600, 0.)) + 56.).min(260.);
             row(
                 out,
                 state,
                 assets,
                 Row {
                     target: Target::OpenOnlineWallpapers,
-                    rect: Rect::new(640., 164.8, online_w, 64.),
+                    rect: Rect::new(640., 244., 360., 58.),
                     title: online_label,
                     icon: Some("image"),
                     value: None,
@@ -4266,7 +4206,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                 let custom = state.wallpapers.iter().find(|item| item.id == id);
                 let rect = Rect::new(
                     640. + (index % 3) as f32 * 380.,
-                    252.8 + (index / 3) as f32 * 226.5 - s,
+                    318.8 + (index / 3) as f32 * 226.5 - s,
                     360.,
                     202.5,
                 );

@@ -4154,6 +4154,8 @@ impl State {
                                 Target::WallpaperCycle
                             } else if index == 1 {
                                 Target::WallpaperGradient
+                            } else if index == 0 {
+                                Target::OpenOnlineWallpapers
                             } else if index < 3 {
                                 Target::UploadWallpaper
                             } else {
@@ -4177,8 +4179,17 @@ impl State {
             }
             if self.focus == Target::UploadWallpaper {
                 match direction {
-                    Direction::Down => self.focus(Target::Background(0), controls),
+                    Direction::Down => self.focus(Target::OpenOnlineWallpapers, controls),
                     Direction::Up => self.focus(Target::SettingsMenu, controls),
+                    Direction::Left => self.focus(Target::Sidebar(1), controls),
+                    Direction::Right => self.focus(Target::WallpaperGradient, controls),
+                }
+                return vec![];
+            }
+            if self.focus == Target::OpenOnlineWallpapers {
+                match direction {
+                    Direction::Up => self.focus(Target::UploadWallpaper, controls),
+                    Direction::Down => self.focus(Target::Background(0), controls),
                     Direction::Left => self.focus(Target::Sidebar(1), controls),
                     Direction::Right => self.focus(Target::WallpaperGradient, controls),
                 }

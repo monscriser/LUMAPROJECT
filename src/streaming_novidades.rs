@@ -98,6 +98,7 @@ impl Platform {
     }
 
     /// Brand accent RGBA for platform badge pills.
+    #[allow(dead_code)]
     pub fn badge_color(&self) -> (u8, u8, u8) {
         match self {
             Self::Netflix => (229, 9, 20),

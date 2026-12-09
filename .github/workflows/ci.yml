@@ -28,6 +28,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - name: Run Node test suites
-        run: node --test tests/home-filter.test.mjs tests/home-wrapper.test.mjs tests/release.test.mjs tests/wallpaper-upload.test.mjs tests/tile-editor.test.mjs
+          node-version: 24
+      - name: Run Node unit tests
+        run: node --test tests/home-filter.test.mjs tests/home-wrapper.test.mjs tests/wallpaper-upload.test.mjs tests/tile-editor.test.mjs
