@@ -1,0 +1,5674 @@
+use crate::i18n::Language;
+use crate::model::{
+    App, BACKGROUNDS, CUSTOM_TILE_PREFIX, CustomTile, HOME_GRID_CELLS, HOME_GRID_COLUMNS,
+    HomeWidget, INPUT_NAME_LIMIT, InputMode, Inventory, MediaTab, Preferences, WidgetPosition,
+    clean_input_name,
+};
+use crate::text_rendering::TextRendering;
+use crate::weather::{self, Unit};
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+
+pub const WIDGETS_SECTION: usize = 2;
+pub const SYSTEM_SECTION: usize = 3;
+pub const APPS_SECTION: usize = 4;
+pub const INPUTS_SECTION: usize = 5;
+pub const SECTION_COUNT: usize = 6;
+pub const SETTINGS_ORDER: [usize; SECTION_COUNT] = [
+    0,
+    APPS_SECTION,
+    INPUTS_SECTION,
+    1,
+    WIDGETS_SECTION,
+    SYSTEM_SECTION,
+];
+pub const SETTINGS_BOTTOM_PADDING: f32 = 64.;
+pub const SETTINGS_LIST_BOTTOM_PADDING: f32 = 48.;
+/// System row registering Luma as a TV input (luma-helper tv-input). Rows up to 16 are taken
+/// (14 drawer app names, 15 drawer style, 16 attributions); 17 is reserved for web access.
+pub const TV_INPUT_ROW: usize = 18;
+/// App drawer row: the grid turns opaque before the motion ends (smooth_drawer_fade).
+pub const SMOOTH_DRAWER_FADE_SETTING: usize = 19;
+/// System row that temporarily sets the TV's picture Energy Saving mode to Maximum.
+pub const ENERGY_SAVING_SETTING: usize = 20;
+/// System row that cycles the TV's Soneca (sleep timer, `time` > `sleepTimer`), which turns the TV off.
+pub const SCREEN_OFF_SETTING: usize = 22;
+/// Minutes the Soneca row cycles through: Off, then each of these, then Off again. The TVs accept
+/// these values; 7 and 15 are rejected with "No matched extended item".
+pub const SCREEN_OFF_CHOICES: [u32; 8] = [10, 20, 30, 60, 90, 120, 180, 240];
+
+/// A Soneca delay Luma set on the TV. Its countdown starts when the TV confirms it.
+#[derive(Clone, Debug)]
+pub struct ScreenOffTimer {
+    pub minutes: u32,
+    pub started: Instant,
+}
+pub const APPS_COLUMNS: usize = 6;
+pub const DRAWER_PADDING: f32 = 24.;
+pub const DRAWER_NAME_TOP: f32 = 12.;
+pub const DRAWER_NAME_HEIGHT: f32 = 28.;
+/// Automatic inventory retries before the error shows: with the 6.5 s Luna timeout about 50 s.
+pub const INVENTORY_RETRIES: u32 = 5;
+pub const INVENTORY_RETRY_DELAY: Duration = Duration::from_secs(2);
+pub const HOME_STRIP_LEFT: f32 = 84.;
+// Six favourites in full inside the glass card, which keeps 24 px around them.
+pub const HOME_STRIP_RIGHT: f32 = 1836.;
+pub const HOME_TILE_WIDTH: f32 = 270.;
+pub const HOME_TILE_PITCH: f32 = 296.4;
+pub const HOME_DOCK_SLOTS: usize = 6;
+pub const HOME_DOCK_PADDING: f32 = 24.;
+pub const BACKGROUND_FADE: f32 = 0.4;
+pub const CYCLE_FADE: f32 = 1.6;
+
+/// Home navigation between the header, the TMDB rails and the app dock. Returns the control that
+/// `accept` allows and that is nearest to `x`. Controls in different rows compare by row first:
+/// `prefer_lower` picks the lowest row (going up), otherwise the highest (going down).
+fn home_nearest(
+    controls: &[Control],
+    x: f32,
+    prefer_lower: bool,
+    accept: impl Fn(&Control) -> bool,
+) -> Option<Target> {
+    let mut best: Option<&Control> = None;
+    for candidate in controls.iter().filter(|control| accept(control)) {
+        let Some(current) = best else {
+            best = Some(candidate);
+            continue;
+        };
+        let (candidate_y, current_y) = (candidate.rect.y, current.rect.y);
+        let candidate_wins = if (candidate_y - current_y).abs() >= 1. {
+            if prefer_lower {
+                candidate_y > current_y
+            } else {
+                candidate_y < current_y
+            }
+        } else {
+            (candidate.rect.center().0 - x).abs() < (current.rect.center().0 - x).abs()
+        };
+        if candidate_wins {
+            best = Some(candidate);
+        }
+    }
+    best.map(|control| control.target.clone())
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Whether LG lists Luma as a TV input. Read once when the System section first shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum TvInput {
+    #[default]
+    Unknown,
+    /// A status read or a change is running on the platform worker.
+    Busy,
+    Known(bool),
+    /// The status read failed (e.g. no Homebrew root); selecting the row still tries to add it.
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub enum Page {
+    Home,
+    Apps,
+    Settings,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum Target {
+    MarketSymbol(HomeWidget),
+    MarketCurrency,
+    Nav(usize),
+    InputsMenu,
+    SettingsMenu,
+    LumaSettings,
+    TvSettings,
+    InstallUpdate,
+    ConfirmUpdate,
+    CheckUpdates,
+    Recent(String),
+    RecentEmpty,
+    RecentRetry,
+    /// Closes every app listed in the recents overlay, freeing their memory.
+    RecentClear,
+    App(String),
+    DockApp(String),
+    Input(String),
+    Filter(usize),
+    Search,
+    UniversalSearch,
+    IptvSearchClose,
+    IptvProfile,
+    IptvResult(usize),
+    /// The next-episode icon beside a blue-button row.
+    IptvNext(usize),
+    /// A TMDB rail card: the rail's section index, then the card's slot in its window.
+    TmdbCard(usize, usize),
+    /// TMDB detail view for a specific movie/series/anime.
+    TmdbDetail {
+        section: usize,
+        slot: usize,
+    },
+    /// Season selection in TMDB detail view.
+    TmdbSeason(usize),
+    /// Episode selection in TMDB detail view.
+    TmdbEpisode(usize),
+    /// A favourite in the favourites overlay: its kind's index (0 Anime, 1 Movies, 2 Series), then its slot.
+    FavoriteCard(usize, usize),
+    /// The play button on the movie detail banner.
+    TmdbMoviePlay,
+    Sidebar(usize),
+    Setting(usize),
+    Widget(usize),
+    WidgetCell(usize),
+    WidgetAdd,
+    WidgetReset,
+    AddWidget(HomeWidget),
+    ConfigureWidget(HomeWidget),
+    RemoveWidget(HomeWidget),
+    MoveWidget(HomeWidget),
+    DateToggle,
+    GreetingName,
+    GreetingNameReset,
+    DateFormat,
+    ClockFormat,
+    ClockTimeFormat,
+    Background(usize),
+    UploadWallpaper,
+    WallpaperCycle,
+    WallpaperGradient,
+    UseBackground,
+    DeleteBackground,
+    InputMode(String),
+    InputRename,
+    InputIcon,
+    InputNameReset,
+    Choice(usize),
+    CloseDialog,
+    Retry,
+    DismissNotice,
+    Option(usize),
+    OpenApp,
+    MoveApp,
+    ConfirmDelete,
+    CancelDelete,
+    Key(usize),
+    WeatherConfigure,
+    WeatherLocation,
+    WeatherTemperature,
+    WeatherStyle,
+    WeatherSize,
+    WeatherShowLocation,
+    WeatherShowIcon,
+    WeatherIcons,
+    Attributions,
+    AttributionText,
+    WeatherQuery,
+    WeatherSearch,
+    WeatherClear,
+    WeatherResult(usize),
+    TmdbApiKey(HomeWidget),
+    IptvServer,
+    IptvUsername,
+    IptvPassword,
+    Tile(String),
+    TileTest(String),
+    TileRemove(String),
+    TileEditor,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+    pub fn center(self) -> (f32, f32) {
+        (self.x + self.w / 2., self.y + self.h / 2.)
+    }
+    pub fn inset(self, n: f32) -> Self {
+        Self::new(self.x + n, self.y + n, self.w - 2. * n, self.h - 2. * n)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Control {
+    pub target: Target,
+    pub rect: Rect,
+    pub scrollable: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Overlay {
+    UpdateConfirmation {
+        version: String,
+    },
+    Inputs,
+    Settings,
+    Options {
+        id: String,
+        restore: Target,
+    },
+    Delete {
+        id: String,
+        restore: Target,
+    },
+    Recents {
+        restore: Target,
+    },
+    /// The favourites: Anime, Movies and Series, opened by a quick press of green.
+    TmdbFavorites {
+        restore: Target,
+    },
+    Keyboard,
+    SystemKeyboard,
+    WallpaperUpload,
+    TileEditor,
+    BackgroundOptions {
+        id: String,
+        restore: Target,
+    },
+    BackgroundDelete {
+        id: String,
+        restore: Target,
+    },
+    WidgetOptions {
+        cell: usize,
+    },
+    WidgetCatalog {
+        cell: usize,
+        restore: Target,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum Subpage {
+    Market(HomeWidget),
+    WidgetPosition(HomeWidget),
+    Greeting,
+    DateFormat,
+    Weather,
+    Shortcuts,
+    Clock,
+    ClockFormat,
+    TimeFormat,
+    Input(String),
+    InputIcons(String),
+    WeatherLocation,
+    Temperature,
+    WeatherStyle,
+    Language,
+    AppSorting,
+    AppDrawerStyle,
+    AppDrawer,
+    RecentApps,
+    TextRendering,
+    WeatherIcons,
+    Attributions,
+    IptvSearchSettings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub enum TextField {
+    GreetingName,
+    Market(HomeWidget),
+    TmdbApiKey(HomeWidget),
+    Apps,
+    Location,
+    InputName,
+    IptvSearch,
+    IptvServer,
+    IptvUsername,
+    IptvPassword,
+}
+
+#[derive(Clone, Copy)]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    Save,
+    /// Read the app inventory again, keeping decoded icons of unchanged apps.
+    Refresh,
+    /// Refresh apps: read the inventory and every app icon again.
+    Reload,
+    Launch(String),
+    Uninstall(String),
+    DeleteWallpaper(String),
+    /// Uploads from before the subtle gradient get their variant in the background.
+    PrepareSubtleWallpapers,
+    Recent {
+        generation: u64,
+        command: crate::recents::Command,
+    },
+    /// Reads the LG-IPTV favourites and episode progress off the SDL thread.
+    IptvStore,
+    /// Fire-and-forget HTTP request for a custom tile, off the SDL thread.
+    FireWebhook(CustomTile),
+    Quit,
+    Weather(weather::Command),
+    /// Read (`None`) or change Luma's TV input registration.
+    TvInput(Option<bool>),
+    /// Read (`None`) or set the TV's automatic screen-off delay in minutes.
+    ScreenOffTimer(Option<u32>),
+    EnergySaving {
+        enabled: bool,
+        restore_mode: Option<String>,
+    },
+    /// Read the TV's Energy Saving, so the pill shows what the TV is doing now.
+    EnergySavingRead,
+    LaunchWithParams {
+        id: String,
+        params: serde_json::Value,
+    },
+    UpdateDownload(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum TmdbSectionState {
+    Idle,
+    Loading,
+    Loaded(crate::tmdb::TmdbItems),
+    Error { at: Instant },
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct IptvSearchState {
+    pub open: bool,
+    pub query: String,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub results: Vec<crate::iptv_search::IptvSearchItem>,
+    /// Set when a TMDB card opened the search: the first result takes focus once it arrives.
+    pub focus_first: bool,
+    /// The overlay lists the blue-button recents instead of search results.
+    pub recents: bool,
+    generation: u64,
+    /// Counts TMDB episode lookups, so a late reply for an earlier pick is ignored.
+    episode_generation: u64,
+    /// LG-IPTV deep-link params for an episode the worker resolved; the main loop takes them.
+    episode_launch: Option<serde_json::Value>,
+    /// What the next storage read is for; its reply does that and nothing else.
+    store_intent: StoreIntent,
+    /// A TMDB series or season opened: the main loop reads the storage once for its progress.
+    store_wanted: bool,
+    /// LG-IPTV favourites and watched titles, as last read from the app's storage.
+    pub store: crate::iptv_store::IptvStore,
+}
+
+/// Why the LG-IPTV storage is being read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StoreIntent {
+    #[default]
+    Nothing,
+    /// The yellow button starts one of the favourites at random.
+    RandomFavourite,
+    /// The blue button lists what the app has watched.
+    Recents,
+}
+
+/// A watched title as a blue-button recent entry.
+fn watched_recent(watched: &crate::iptv_store::Watched) -> crate::iptv_search::IptvRecent {
+    crate::iptv_search::IptvRecent {
+        title: watched.title.clone(),
+        id: watched.id.clone(),
+        extension: watched.extension.clone(),
+        icon: watched.icon.clone(),
+        episode: watched
+            .episode
+            .as_ref()
+            .map(|episode| crate::iptv_search::RecentEpisode {
+                series_id: episode.series_id.clone(),
+                season: episode.season,
+                number: episode.number,
+            }),
+    }
+}
+
+/// A pseudo-random favourite. The clock's sub-second part is enough for a pick, and it avoids
+/// a random-number dependency on the TV build.
+fn random_favourite(favourites: &[String]) -> Option<String> {
+    if favourites.is_empty() {
+        return None;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos()) as usize;
+    favourites.get(nanos % favourites.len()).cloned()
+}
+
+/// Request ids above this are availability checks for TMDB titles, not user searches.
+const TMDB_IPTV_CHECK_BASE: u64 = 1 << 48;
+
+fn iptv_search_config(preferences: &Preferences) -> crate::iptv_search::IptvSearchConfig {
+    crate::iptv_search::IptvSearchConfig {
+        server_url: preferences.iptv_server_url.trim().to_owned(),
+        username: preferences.iptv_username.trim().to_owned(),
+        password: preferences.iptv_password.clone(),
+    }
+}
+
+/// Cards per TMDB rail: the six slots of a 4×2 rail.
+/// The LG system keyboard on the TV never delivers keys or text to Luma (the panel keeps the
+/// remote), so webOS uses Luma's own remote-navigable keyboard instead.
+pub const USE_SYSTEM_KEYBOARD: bool = false;
+pub const TMDB_CARDS: usize = 4;
+/// How long a TMDB rail shows one window before it moves on to the next.
+pub const TMDB_ROTATE_EVERY: Duration = Duration::from_secs(20);
+
+/// One card of a TMDB rail, as it is drawn and as its title is searched on IPTV.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TmdbCard {
+    pub title: String,
+    pub year: String,
+    pub rating: f32,
+    /// The poster's texture key, when the poster path is one the client accepts.
+    pub poster: Option<String>,
+    /// TMDB ID for fetching details/seasons/episodes.
+    pub tmdb_id: u32,
+    /// Media type for proper IPTV matching and detail view.
+    pub media_type: TmdbCardMediaType,
+    /// The paths TMDB serves, kept so a favourite can draw the same artwork again later.
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+    /// The synopsis the movie detail banner shows.
+    pub overview: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TmdbCardMediaType {
+    Movie,
+    Series,
+    Anime,
+}
+
+/// TMDB pages pooled per rail. Each rail rotates through every title of these pages, so a large
+/// IPTV list shows many different banners instead of the same few.
+const TMDB_POOL_PAGES: u32 = 8;
+
+/// The favourites overlay's rows, top to bottom: Anime, Movies, Series.
+pub const FAVORITE_KINDS: [TmdbCardMediaType; 3] = [
+    TmdbCardMediaType::Anime,
+    TmdbCardMediaType::Movie,
+    TmdbCardMediaType::Series,
+];
+
+/// A stored favourite as the card that the detail views and the favourites overlay draw.
+fn favorite_card(favorite: &crate::model::TmdbFavorite) -> TmdbCard {
+    TmdbCard {
+        title: favorite.title.clone(),
+        year: favorite.year.clone(),
+        rating: favorite.rating,
+        poster: favorite
+            .poster_path
+            .as_deref()
+            .and_then(crate::tmdb_images::key),
+        tmdb_id: favorite.tmdb_id,
+        media_type: favorite.media,
+        poster_path: favorite.poster_path.clone(),
+        backdrop_path: favorite.backdrop_path.clone(),
+        overview: favorite.overview.clone(),
+    }
+}
+
+/// Adds the titles of a later TMDB page to a rail's pool, skipping titles already there.
+fn merge_tmdb_pool(state: &mut TmdbSectionState, items: crate::tmdb::TmdbItems) {
+    use crate::tmdb::TmdbItems;
+    match (state, items) {
+        (TmdbSectionState::Loaded(TmdbItems::Movies(have)), TmdbItems::Movies(more)) => {
+            for movie in more.results {
+                if !have.results.iter().any(|known| known.id == movie.id) {
+                    have.results.push(movie);
+                }
+            }
+        }
+        (TmdbSectionState::Loaded(TmdbItems::Series(have)), TmdbItems::Series(more)) => {
+            for show in more.results {
+                if !have.results.iter().any(|known| known.id == show.id) {
+                    have.results.push(show);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The window of `items` shown at `rotation`: up to TMDB_CARDS items from an offset that moves
+/// one window per rotation and wraps around the results.
+fn tmdb_window<T, U>(items: &[T], rotation: usize, card: impl Fn(&T) -> U) -> Vec<U> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let offset = rotation.wrapping_mul(TMDB_CARDS) % items.len();
+    items
+        .iter()
+        .cycle()
+        .skip(offset)
+        .take(TMDB_CARDS.min(items.len()))
+        .map(card)
+        .collect()
+}
+
+fn tmdb_config(preferences: &Preferences) -> crate::tmdb::TmdbConfig {
+    let api_key = preferences.tmdb_api_key.trim();
+    crate::tmdb::TmdbConfig {
+        api_key: (!api_key.is_empty()).then(|| api_key.to_owned()),
+        language: preferences.tmdb_language.clone(),
+        region: preferences.tmdb_region.clone(),
+    }
+}
+
+pub const KEYS: [&str; 40] = [
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+    "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Space",
+    "Delete", "Clear", "Done",
+];
+
+pub struct State {
+    pub widget_position_cell: usize,
+    pub active_weather: HomeWidget,
+    pub extra_weather: Vec<weather::Weather>,
+    pub markets: crate::markets::Markets,
+    pub tmdb_service: crate::tmdb::TmdbService,
+    pub tmdb_sections: [TmdbSectionState; 6],
+    /// Advances every TMDB_ROTATE_EVERY; each rail shows the window at this rotation.
+    pub tmdb_rotation: usize,
+    /// Per rail: the first TMDB page of its pool, the next page to add, and the last page allowed.
+    pub tmdb_pool_first: [u32; 6],
+    pub tmdb_pool_next: [u32; 6],
+    pub tmdb_pool_last: [u32; 6],
+    tmdb_rotated_at: Instant,
+    pub tmdb_posters: crate::tmdb_images::PosterCache,
+    /// TMDB detail view state: seasons for the selected series/anime.
+    pub tmdb_detail_seasons: Vec<crate::tmdb::TmdbSeason>,
+    /// TMDB detail view state: episodes for the selected season.
+    pub tmdb_detail_episodes: Vec<crate::tmdb::TmdbEpisode>,
+    /// Currently selected TMDB card for detail view (section, slot).
+    pub tmdb_detail_card: Option<(usize, usize)>,
+    /// The favourite a series or anime detail was opened from; it takes the place of a Home card.
+    pub tmdb_detail_item: Option<TmdbCard>,
+    /// The movie whose detail banner is open: its synopsis, a larger backdrop and the play button.
+    pub tmdb_movie_card: Option<TmdbCard>,
+    /// Loading state for detail view seasons/episodes.
+    pub tmdb_detail_loading: bool,
+    /// Index of the season whose episodes the detail view lists.
+    pub tmdb_detail_season: Option<usize>,
+    /// A favourite opened from the favourites overlay: the overlay's restore target and the favourite's
+    /// focus, so Back from its detail reopens the overlay on that card.
+    pub favorite_return: Option<(Target, Target)>,
+    /// Counter for generating unique TMDB request IDs.
+    tmdb_request_counter: u64,
+    pub iptv_search_service: crate::iptv_search::IptvSearchService,
+    /// Series and movie keys of the TMDB rail titles that the IPTV account lists.
+    pub tmdb_iptv_titles: std::collections::HashSet<String>,
+    /// TMDB titles still waiting for an availability check, and the keys already queued.
+    pub tmdb_iptv_queue: std::collections::VecDeque<String>,
+    pub tmdb_iptv_queued: std::collections::HashSet<String>,
+    /// The account the availability checks were made against.
+    pub tmdb_iptv_config: Option<crate::iptv_search::IptvSearchConfig>,
+    pub tmdb_iptv_next_id: u64,
+    pub iptv_search: IptvSearchState,
+    tmdb_applied_config: crate::tmdb::TmdbConfig,
+    pub page: Page,
+    pub focus: Target,
+    pub inventory: Inventory,
+    pub preferences: Preferences,
+    pub query: String,
+    pub filter: usize,
+    pub section: usize,
+    pub subpage: Option<Subpage>,
+    pub scroll: f32,
+    pub home_scroll: f32,
+    pub drawer_visibility: f32,
+    drawer_updated: Instant,
+    input_status_visibility: std::collections::BTreeMap<String, f32>,
+    pub overlay: Option<Overlay>,
+    pub moving: Option<String>,
+    pub loading: bool,
+    /// Set by Refresh apps: the next inventory also reloads every app icon.
+    pub reload_artwork: bool,
+    /// System action consumed by the SDL loop, with disk work delegated to artwork's worker.
+    pub reset_icon_cache: bool,
+    pub launching: bool,
+    pub uninstalling: Option<String>,
+    pub notice: Option<(String, Instant)>,
+    pub error: Option<String>,
+    pub available_update: Option<String>,
+    /// Version of this build; the Home chooser migration gate reads it (tests pin an older build).
+    pub installed_version: String,
+    pub update_status: crate::update::Status,
+    pub update_check_requested: bool,
+    /// Inventory loads that failed in a row while no apps were shown yet.
+    pub inventory_failures: u32,
+    pub dirty: bool,
+    pub pointer: bool,
+    /// The control under the pointer right now; unlike focus, cleared when it leaves.
+    pub hover: Option<Target>,
+    pub pressed: Option<Target>,
+    pub previous_background: Option<(String, Instant)>,
+    pub background_fade: f32,
+    pub wallpapers: Vec<crate::wallpapers::Wallpaper>,
+    pub deleting_wallpaper: Option<String>,
+    pub wallpaper_upload: Option<Result<crate::wallpapers::Session, String>>,
+    pub tile_editor: Option<Result<crate::companion::Session, String>>,
+    /// Luma update (Settings → System), driven by the update worker.
+    pub update: crate::update::InstallStatus,
+    pub panel_started: Option<Instant>,
+    pub weather: weather::Weather,
+    pub keyboard_field: TextField,
+    pub input_name: String,
+    pub recents: crate::recents::Recents,
+    pub tv_input: TvInput,
+    pub energy_saving_busy: bool,
+    /// The screen-off timer Luma set on the TV; `None` while it is off.
+    pub screen_off_timer: Option<ScreenOffTimer>,
+    pub screen_off_busy: bool,
+    /// The content tab shown on the home page (Anime, Movies or Series).
+    pub media: MediaTab,
+}
+
+impl State {
+    pub fn widget_weather(&self, widget: HomeWidget) -> &weather::Weather {
+        match widget {
+            HomeWidget::ExtraWeather(i) => &self.extra_weather[usize::from(i)],
+            _ => &self.weather,
+        }
+    }
+    pub fn widget_weather_mut(&mut self, widget: HomeWidget) -> &mut weather::Weather {
+        match widget {
+            HomeWidget::ExtraWeather(i) => &mut self.extra_weather[usize::from(i)],
+            _ => &mut self.weather,
+        }
+    }
+    pub fn new(preferences: Preferences) -> Self {
+        let tmdb_applied_config = tmdb_config(&preferences);
+        Self {
+            page: Page::Home,
+            focus: Target::Nav(0),
+            inventory: Inventory::default(),
+            preferences,
+            tmdb_service: crate::tmdb::TmdbService::new(),
+            tmdb_sections: std::array::from_fn(|_| TmdbSectionState::Idle),
+            tmdb_rotation: 0,
+            tmdb_pool_first: [1; 6],
+            tmdb_pool_next: [0; 6],
+            tmdb_pool_last: [0; 6],
+            tmdb_rotated_at: Instant::now(),
+            tmdb_posters: Default::default(),
+            tmdb_detail_seasons: Vec::new(),
+            tmdb_detail_episodes: Vec::new(),
+            tmdb_detail_card: None,
+            tmdb_detail_item: None,
+            tmdb_movie_card: None,
+            tmdb_detail_loading: false,
+            tmdb_detail_season: None,
+            favorite_return: None,
+            tmdb_request_counter: 0,
+            iptv_search_service: crate::iptv_search::IptvSearchService::new(),
+            tmdb_iptv_titles: Default::default(),
+            tmdb_iptv_queue: Default::default(),
+            tmdb_iptv_queued: Default::default(),
+            tmdb_iptv_config: None,
+            tmdb_iptv_next_id: 0,
+            iptv_search: IptvSearchState::default(),
+            tmdb_applied_config,
+            query: String::new(),
+            filter: 0,
+            section: 0,
+            subpage: None,
+            scroll: 0.,
+            home_scroll: 0.,
+            drawer_visibility: 0.,
+            drawer_updated: Instant::now(),
+            input_status_visibility: std::collections::BTreeMap::new(),
+            overlay: None,
+            moving: None,
+            loading: false,
+            reload_artwork: false,
+            reset_icon_cache: false,
+            launching: false,
+            uninstalling: None,
+            notice: None,
+            error: None,
+            available_update: None,
+            installed_version: env!("CARGO_PKG_VERSION").to_owned(),
+            update_status: crate::update::Status::Unchecked,
+            update_check_requested: false,
+            inventory_failures: 0,
+            dirty: true,
+            pointer: false,
+            hover: None,
+            pressed: None,
+            previous_background: None,
+            background_fade: BACKGROUND_FADE,
+            wallpapers: vec![],
+            deleting_wallpaper: None,
+            wallpaper_upload: None,
+            tile_editor: None,
+            update: crate::update::InstallStatus::default(),
+            panel_started: None,
+            weather: weather::Weather::default(),
+            markets: crate::markets::Markets::default(),
+            active_weather: HomeWidget::Weather,
+            widget_position_cell: 0,
+            extra_weather: (0..HOME_GRID_CELLS)
+                .map(|_| weather::Weather::default())
+                .collect(),
+            keyboard_field: TextField::Apps,
+            input_name: String::new(),
+            recents: crate::recents::Recents::default(),
+            tv_input: TvInput::Unknown,
+            screen_off_timer: None,
+            screen_off_busy: false,
+            media: MediaTab::default(),
+            energy_saving_busy: false,
+        }
+    }
+
+    /// The cards a TMDB rail shows now: its loaded results in the window for this rotation.
+    /// The TMDB rails show only titles the user's IPTV account lists, once an account is set.
+    fn tmdb_iptv_filter_active(&self) -> bool {
+        let config = iptv_search_config(&self.preferences);
+        !config.server_url.is_empty() && !config.username.is_empty()
+    }
+
+    fn tmdb_iptv_has(&self, title: &str) -> bool {
+        self.tmdb_iptv_titles
+            .contains(&crate::iptv_search::series_match_key(title))
+    }
+
+    /// Queues every loaded TMDB title for one availability check in the IPTV account. The worker
+    /// answers each title as a search, and a title counts only when the account lists it.
+    fn tmdb_iptv_pump(&mut self) {
+        if !self.tmdb_iptv_filter_active() {
+            return;
+        }
+        let config = iptv_search_config(&self.preferences);
+        if self.tmdb_iptv_config.as_ref() != Some(&config) {
+            self.tmdb_iptv_config = Some(config.clone());
+            self.tmdb_iptv_titles.clear();
+            self.tmdb_iptv_queue.clear();
+            self.tmdb_iptv_queued.clear();
+        }
+        for section in &self.tmdb_sections {
+            let titles: Vec<String> = match section {
+                TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Movies(response)) => response
+                    .results
+                    .iter()
+                    .filter(|movie| movie.poster_path.is_some())
+                    .map(|movie| movie.title.clone())
+                    .collect(),
+                TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Series(response)) => response
+                    .results
+                    .iter()
+                    .filter(|show| show.poster_path.is_some())
+                    .map(|show| show.name.clone())
+                    .collect(),
+                _ => continue,
+            };
+            for title in titles {
+                let key = crate::iptv_search::series_match_key(&title);
+                if key.chars().count() >= 2 && self.tmdb_iptv_queued.insert(key) {
+                    self.tmdb_iptv_queue.push_back(title);
+                }
+            }
+        }
+        while let Some(title) = self.tmdb_iptv_queue.front().cloned() {
+            self.tmdb_iptv_next_id += 1;
+            let id = TMDB_IPTV_CHECK_BASE + self.tmdb_iptv_next_id;
+            if self
+                .iptv_search_service
+                .request(id, title, config.clone())
+                .is_err()
+            {
+                // The worker queue is full; the same title is tried again on the next frame.
+                break;
+            }
+            self.tmdb_iptv_queue.pop_front();
+        }
+    }
+
+    pub fn tmdb_cards(&self, section: crate::tmdb::TmdbSection) -> Vec<TmdbCard> {
+        match &self.tmdb_sections[section.index()] {
+            TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Movies(response)) => {
+                let media_type = match section {
+                    crate::tmdb::TmdbSection::TrendingAnime => TmdbCardMediaType::Anime,
+                    _ => TmdbCardMediaType::Movie,
+                };
+                let available = self.tmdb_iptv_filter_active();
+                let movies: Vec<&crate::tmdb::TmdbMovie> = response
+                    .results
+                    .iter()
+                    .filter(|movie| {
+                        movie.poster_path.is_some()
+                            && (!available || self.tmdb_iptv_has(&movie.title))
+                    })
+                    .collect();
+                tmdb_window(&movies, self.tmdb_rotation, |movie| TmdbCard {
+                    title: movie.title.clone(),
+                    year: movie.release_date.get(..4).unwrap_or_default().to_owned(),
+                    rating: movie.vote_average,
+                    poster: movie
+                        .poster_path
+                        .as_deref()
+                        .and_then(crate::tmdb_images::key),
+                    tmdb_id: movie.id,
+                    media_type,
+                    poster_path: movie.poster_path.clone(),
+                    backdrop_path: movie.backdrop_path.clone(),
+                    overview: movie.overview.clone(),
+                })
+            }
+            TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Series(response)) => {
+                let media_type = match section {
+                    crate::tmdb::TmdbSection::TrendingAnime => TmdbCardMediaType::Anime,
+                    _ => TmdbCardMediaType::Series,
+                };
+                let available = self.tmdb_iptv_filter_active();
+                let shows: Vec<&crate::tmdb::TmdbTvShow> = response
+                    .results
+                    .iter()
+                    .filter(|show| {
+                        show.poster_path.is_some() && (!available || self.tmdb_iptv_has(&show.name))
+                    })
+                    .collect();
+                tmdb_window(&shows, self.tmdb_rotation, |show| TmdbCard {
+                    title: show.name.clone(),
+                    year: show.first_air_date.get(..4).unwrap_or_default().to_owned(),
+                    rating: show.vote_average,
+                    poster: show
+                        .poster_path
+                        .as_deref()
+                        .and_then(crate::tmdb_images::key),
+                    tmdb_id: show.id,
+                    media_type,
+                    poster_path: show.poster_path.clone(),
+                    backdrop_path: show.backdrop_path.clone(),
+                    overview: show.overview.clone(),
+                })
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Leaves the movie banner or the series detail for the Home card that opened it.
+    fn leave_tmdb_detail(&mut self) -> Vec<Effect> {
+        let card = self.tmdb_detail_card.take();
+        self.tmdb_detail_season = None;
+        // A favourite came from the favourites overlay: Back returns there, on the same card.
+        if let Some((restore, favorite)) = self.favorite_return.take() {
+            self.overlay = Some(Overlay::TmdbFavorites { restore });
+            self.focus = favorite;
+            self.pressed = None;
+            self.dirty = true;
+            return vec![];
+        }
+        self.focus = match card {
+            Some((section, slot)) => Target::TmdbCard(section, slot),
+            None => self.first_content(),
+        };
+        self.pressed = None;
+        vec![]
+    }
+
+    /// The favourites of one kind as cards, in the order they were starred.
+    pub fn favorite_cards(&self, kind: TmdbCardMediaType) -> Vec<TmdbCard> {
+        self.preferences
+            .tmdb_favorites
+            .iter()
+            .filter(|favorite| favorite.media == kind)
+            .map(favorite_card)
+            .collect()
+    }
+
+    /// Opens a favourite: a movie shows its detail banner, a series or anime its seasons.
+    fn open_favorite(&mut self, card: TmdbCard) {
+        self.tmdb_detail_card = None;
+        match card.media_type {
+            TmdbCardMediaType::Movie => {
+                self.tmdb_detail_item = None;
+                self.tmdb_movie_card = Some(card);
+                self.focus = Target::TmdbMoviePlay;
+            }
+            TmdbCardMediaType::Series | TmdbCardMediaType::Anime => {
+                let tmdb_id = card.tmdb_id;
+                self.tmdb_detail_item = Some(card);
+                self.focus = Target::TmdbDetail {
+                    section: usize::MAX,
+                    slot: 0,
+                };
+                self.fetch_tmdb_seasons(tmdb_id);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Stars the card, or removes it when it is already starred, and saves the preferences.
+    pub fn toggle_favorite(&mut self, card: &TmdbCard) -> Vec<Effect> {
+        let language = self.preferences.language;
+        let position = self.preferences.tmdb_favorites.iter().position(|favorite| {
+            favorite.media == card.media_type && favorite.tmdb_id == card.tmdb_id
+        });
+        match position {
+            Some(index) => {
+                self.preferences.tmdb_favorites.remove(index);
+                self.notify(language.t("tmdbFavoriteRemoved"));
+            }
+            None => {
+                self.preferences
+                    .tmdb_favorites
+                    .push(crate::model::TmdbFavorite {
+                        media: card.media_type,
+                        tmdb_id: card.tmdb_id,
+                        title: card.title.clone(),
+                        year: card.year.clone(),
+                        rating: card.rating,
+                        poster_path: card.poster_path.clone(),
+                        backdrop_path: card.backdrop_path.clone(),
+                        overview: card.overview.clone(),
+                    });
+                self.notify(language.t("tmdbFavoriteAdded"));
+            }
+        }
+        self.dirty = true;
+        vec![Effect::Save]
+    }
+
+    /// The green button. A quick press opens the favourites; a long press stars the focused title.
+    pub fn green_release(&mut self, long: bool) -> Vec<Effect> {
+        if !long {
+            return self.open_favorites();
+        }
+        let card = match self.focus.clone() {
+            Target::TmdbCard(section, slot) => crate::tmdb::TmdbSection::ALL
+                .get(section)
+                .copied()
+                .and_then(|section| self.tmdb_cards(section).into_iter().nth(slot)),
+            Target::FavoriteCard(kind, slot) => FAVORITE_KINDS
+                .get(kind)
+                .copied()
+                .and_then(|kind| self.favorite_cards(kind).into_iter().nth(slot)),
+            Target::TmdbMoviePlay => self.tmdb_movie_card.clone(),
+            _ => None,
+        };
+        match card {
+            Some(card) => self.toggle_favorite(&card),
+            None => {
+                let message = self.preferences.language.t("tmdbFavoriteNoCard");
+                self.notify(message);
+                vec![]
+            }
+        }
+    }
+
+    /// Opens the favourites overlay on its first title, or says that none are starred yet.
+    pub fn open_favorites(&mut self) -> Vec<Effect> {
+        if matches!(self.overlay, Some(Overlay::TmdbFavorites { .. })) {
+            return self.back();
+        }
+        // Another overlay (options, keyboard, recents) is open: the green key does nothing there.
+        if self.overlay.is_some() {
+            return vec![];
+        }
+        let first = FAVORITE_KINDS
+            .iter()
+            .position(|kind| !self.favorite_cards(*kind).is_empty());
+        let Some(first) = first else {
+            let message = self.preferences.language.t("tmdbFavoritesEmpty");
+            self.notify(message);
+            return vec![];
+        };
+        self.favorite_return = None;
+        self.overlay = Some(Overlay::TmdbFavorites {
+            restore: self.focus.clone(),
+        });
+        self.focus = Target::FavoriteCard(first, 0);
+        self.pressed = None;
+        self.dirty = true;
+        vec![]
+    }
+
+    /// Arrows inside the favourites overlay: left and right along a row, up and down between rows.
+    fn favorites_direction(&mut self, direction: Direction) -> bool {
+        let Target::FavoriteCard(kind, slot) = self.focus else {
+            return false;
+        };
+        let len = |state: &Self, kind: usize| {
+            FAVORITE_KINDS
+                .get(kind)
+                .map_or(0, |kind| state.favorite_cards(*kind).len())
+        };
+        let target = match direction {
+            Direction::Left => Target::FavoriteCard(kind, slot.saturating_sub(1)),
+            Direction::Right => {
+                if slot + 1 < len(self, kind) {
+                    Target::FavoriteCard(kind, slot + 1)
+                } else {
+                    return true;
+                }
+            }
+            Direction::Up | Direction::Down => {
+                let step: isize = if matches!(direction, Direction::Up) {
+                    -1
+                } else {
+                    1
+                };
+                let mut next = kind as isize;
+                loop {
+                    next += step;
+                    if next < 0 || next >= FAVORITE_KINDS.len() as isize {
+                        return true;
+                    }
+                    if len(self, next as usize) > 0 {
+                        break;
+                    }
+                }
+                let next = next as usize;
+                Target::FavoriteCard(next, slot.min(len(self, next).saturating_sub(1)))
+            }
+        };
+        self.focus = target;
+        self.dirty = true;
+        true
+    }
+
+    /// The poster keys the TMDB art needs now: the Home rails on Home, the favourites' posters while
+    /// the favourites overlay is open, and the movie banner's backdrop only while its banner is open.
+    pub fn tmdb_poster_keys(&self, visible: bool) -> Vec<String> {
+        if !visible || self.page != Page::Home {
+            return Vec::new();
+        }
+        let mut keys: Vec<String> = crate::tmdb::TmdbSection::ALL
+            .into_iter()
+            .filter(|section| {
+                self.preferences.has_widget(section.widget())
+                    && section
+                        .widget()
+                        .media()
+                        .is_none_or(|media| media == self.media)
+            })
+            .flat_map(|section| self.tmdb_cards(section))
+            .filter_map(|card| card.poster)
+            .collect();
+        if matches!(self.overlay, Some(Overlay::TmdbFavorites { .. })) {
+            keys.extend(
+                self.preferences
+                    .tmdb_favorites
+                    .iter()
+                    .filter_map(|favorite| {
+                        favorite
+                            .poster_path
+                            .as_deref()
+                            .and_then(crate::tmdb_images::key)
+                    }),
+            );
+        }
+        if let Some(backdrop) = self
+            .tmdb_movie_card
+            .as_ref()
+            .and_then(|card| card.backdrop_path.as_deref())
+            .and_then(crate::tmdb_images::backdrop_key)
+        {
+            keys.push(backdrop);
+        }
+        keys
+    }
+
+    /// Moves the TMDB rails on to their next window once TMDB_ROTATE_EVERY has passed on Home.
+    /// Rails hold still while Home is not on screen, an overlay or IPTV search is open, or a
+    /// card has focus, so OK always searches the title the player is looking at. The timer
+    /// restarts whenever they hold still.
+    pub fn rotate_tmdb_rails(&mut self, now: Instant, visible: bool) -> bool {
+        let rotating = visible
+            && self.page == Page::Home
+            && self.overlay.is_none()
+            && !self.iptv_search.open
+            && !matches!(
+                self.focus,
+                Target::TmdbCard(..)
+                    | Target::TmdbMoviePlay
+                    | Target::TmdbDetail { .. }
+                    | Target::TmdbSeason(_)
+                    | Target::TmdbEpisode(_)
+            );
+        if !rotating {
+            self.tmdb_rotated_at = now;
+            return false;
+        }
+        if now.duration_since(self.tmdb_rotated_at) < TMDB_ROTATE_EVERY {
+            return false;
+        }
+        self.tmdb_rotated_at = now;
+        self.tmdb_rotation = self.tmdb_rotation.wrapping_add(1);
+        true
+    }
+
+    /// Polls TMDB replies and starts requests for enabled Home widgets.
+    pub fn tmdb_tick(&mut self, visible: bool) -> bool {
+        let config = tmdb_config(&self.preferences);
+        let mut changed = false;
+        if config != self.tmdb_applied_config {
+            self.tmdb_applied_config = config.clone();
+            self.tmdb_sections = std::array::from_fn(|_| TmdbSectionState::Idle);
+            changed = true;
+        }
+
+        while let Ok(reply) = self.tmdb_service.try_recv() {
+            if reply.config != self.tmdb_applied_config {
+                continue;
+            }
+            // Detail requests use request_id > 1000 and section TrendingMovies with page 0. They
+            // share this channel, so they are applied here, not skipped: skipping them dropped
+            // every season and episode reply.
+            if reply.request_id > 1000
+                && reply.section == crate::tmdb::TmdbSection::TrendingMovies
+                && reply.page == 0
+            {
+                match reply.result {
+                    Ok(crate::tmdb::TmdbItems::Seasons(seasons)) => {
+                        // Season 0 holds specials. Dropping it here keeps every season index stable.
+                        self.tmdb_detail_seasons = seasons
+                            .into_iter()
+                            .filter(|season| season.season_number != 0)
+                            .collect();
+                        if matches!(self.focus, Target::TmdbDetail { .. })
+                            && !self.tmdb_detail_seasons.is_empty()
+                        {
+                            self.focus = Target::TmdbSeason(0);
+                        }
+                    }
+                    Ok(crate::tmdb::TmdbItems::Episodes(episodes)) => {
+                        self.tmdb_detail_episodes = episodes;
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("TMDB detail error: {error}"),
+                }
+                self.tmdb_detail_loading = false;
+                changed = true;
+                continue;
+            }
+            let section = reply.section;
+            let index = section.index();
+            // A later page joins the rail's pool; a failed one leaves the pool as it is.
+            let later_page = reply.page != self.tmdb_pool_first[index]
+                && matches!(self.tmdb_sections[index], TmdbSectionState::Loaded(_));
+            if later_page {
+                match reply.result {
+                    Ok(items) => merge_tmdb_pool(&mut self.tmdb_sections[index], items),
+                    Err(error) => {
+                        eprintln!("TMDB page {} for {section:?}: {error}", reply.page);
+                        self.tmdb_pool_last[index] = 0;
+                    }
+                }
+                changed = true;
+                continue;
+            }
+            self.tmdb_sections[index] = match reply.result {
+                Ok(items) => TmdbSectionState::Loaded(items),
+                Err(_) => TmdbSectionState::Error { at: Instant::now() },
+            };
+            changed = true;
+        }
+
+        // Retry TMDB errors after 30 seconds
+        let now = Instant::now();
+        for status in &mut self.tmdb_sections {
+            if let TmdbSectionState::Error { at } = status
+                && now.duration_since(*at) > Duration::from_secs(30)
+            {
+                *status = TmdbSectionState::Idle;
+                changed = true;
+            }
+        }
+
+        changed |= self.rotate_tmdb_rails(now, visible);
+
+        // Always retry TMDB requests if we have an API key, regardless of visible/page state.
+        // This ensures cold boot recovery even when TV isn't fully "visible" yet.
+        if config.api_key.is_some() {
+            for section in crate::tmdb::TmdbSection::ALL {
+                let widget = section.widget();
+                if !self.preferences.has_widget(widget) {
+                    continue;
+                }
+                let page = self.preferences.tmdb_page(widget);
+                let request_id = self.tmdb_next_request_id();
+                let status = &mut self.tmdb_sections[section.index()];
+                if matches!(
+                    status,
+                    TmdbSectionState::Idle | TmdbSectionState::Error { .. }
+                ) {
+                    match self
+                        .tmdb_service
+                        .request(request_id, section, page, config.clone())
+                    {
+                        Ok(()) => {
+                            *status = TmdbSectionState::Loading;
+                            changed = true;
+                            let index = section.index();
+                            self.tmdb_pool_first[index] = page;
+                            self.tmdb_pool_next[index] = page + 1;
+                            self.tmdb_pool_last[index] = page + TMDB_POOL_PAGES - 1;
+                        }
+                        Err(_) => *status = TmdbSectionState::Error { at: Instant::now() },
+                    }
+                }
+            }
+            // Later pages of each loaded rail, one request at a time per rail.
+            for section in crate::tmdb::TmdbSection::ALL {
+                let index = section.index();
+                if !self.preferences.has_widget(section.widget()) {
+                    continue;
+                }
+                let next = self.tmdb_pool_next[index];
+                if next == 0 || next > self.tmdb_pool_last[index] {
+                    continue;
+                }
+                let total = match &self.tmdb_sections[index] {
+                    TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Movies(response)) => {
+                        response.total_pages
+                    }
+                    TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Series(response)) => {
+                        response.total_pages
+                    }
+                    _ => continue,
+                };
+                if next > total {
+                    self.tmdb_pool_last[index] = 0;
+                    continue;
+                }
+                let request_id = self.tmdb_next_request_id();
+                if self
+                    .tmdb_service
+                    .request(request_id, section, next, config.clone())
+                    .is_ok()
+                {
+                    self.tmdb_pool_next[index] = next + 1;
+                    changed = true;
+                }
+            }
+        }
+
+        if !visible || self.page != Page::Home {
+            return changed;
+        }
+        changed
+    }
+
+    fn tmdb_next_request_id(&mut self) -> u64 {
+        self.tmdb_request_counter = self.tmdb_request_counter.wrapping_add(1);
+        self.tmdb_request_counter
+    }
+
+    /// The series or anime the TMDB detail view shows: a favourite it was opened from, else the Home card.
+    pub fn detail_card(&self) -> Option<TmdbCard> {
+        if let Some(card) = &self.tmdb_detail_item {
+            return Some(card.clone());
+        }
+        let (section, slot) = self.tmdb_detail_card?;
+        let section = crate::tmdb::TmdbSection::ALL.get(section).copied()?;
+        self.tmdb_cards(section).into_iter().nth(slot)
+    }
+
+    /// Request seasons for a TV show/anime in the detail view.
+    pub fn fetch_tmdb_seasons(&mut self, tv_id: u32) {
+        self.tmdb_detail_seasons.clear();
+        self.tmdb_detail_episodes.clear();
+        self.tmdb_detail_season = None;
+        self.tmdb_detail_loading = true;
+        self.iptv_search.store_wanted = true;
+        let request_id = 1000 + self.tmdb_next_request_id();
+        if let Err(e) = self.tmdb_service.request_seasons(request_id, tv_id) {
+            eprintln!("Failed to request TMDB seasons: {e}");
+            self.tmdb_detail_loading = false;
+        }
+    }
+
+    /// Request episodes for a season in the detail view.
+    pub fn fetch_tmdb_episodes(&mut self, season_number: u32) {
+        self.tmdb_detail_episodes.clear();
+        self.tmdb_detail_loading = true;
+        self.iptv_search.store_wanted = true;
+        if let Some(card) = self.detail_card() {
+            let request_id = 1000 + self.tmdb_next_request_id();
+            if let Err(e) =
+                self.tmdb_service
+                    .request_episodes(request_id, card.tmdb_id, season_number)
+            {
+                eprintln!("Failed to request TMDB episodes: {e}");
+                self.tmdb_detail_loading = false;
+            }
+        } else {
+            self.tmdb_detail_loading = false;
+        }
+    }
+
+    /// Apply Xtream catalog replies on the SDL thread; network and catalog indexing stay on worker.
+    pub fn iptv_search_tick(&mut self) -> bool {
+        let config = iptv_search_config(&self.preferences);
+        let mut changed = false;
+        self.tmdb_iptv_pump();
+        while let Ok(reply) = self.iptv_search_service.try_recv() {
+            if reply.request_id > TMDB_IPTV_CHECK_BASE {
+                if reply.config == config {
+                    if let Ok(items) = &reply.result {
+                        let key = crate::iptv_search::series_match_key(&reply.query);
+                        if items
+                            .iter()
+                            .any(|item| crate::iptv_search::series_match_key(&item.title) == key)
+                        {
+                            self.tmdb_iptv_titles.insert(key);
+                        }
+                    }
+                    changed = true;
+                }
+                continue;
+            }
+            if let Some(episode) = reply.episode {
+                if reply.request_id == self.iptv_search.episode_generation && reply.config == config
+                {
+                    self.iptv_episode_reply(episode);
+                    changed = true;
+                }
+                continue;
+            }
+            if reply.request_id != self.iptv_search.generation
+                || reply.config != config
+                || reply.query != self.iptv_search.query
+            {
+                continue;
+            }
+            self.iptv_search.loading = false;
+            match reply.result {
+                Ok(results) => {
+                    self.iptv_search.results = results;
+                    self.iptv_search.error = None;
+                }
+                Err(error) => {
+                    self.iptv_search.results.clear();
+                    self.iptv_search.error = Some(error);
+                }
+            }
+            if std::mem::take(&mut self.iptv_search.focus_first)
+                && self.iptv_search.open
+                && !self.iptv_search.results.is_empty()
+                && self.focus == Target::UniversalSearch
+            {
+                self.focus = Target::IptvResult(0);
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    /// Resolves a TMDB or recent episode in the IPTV account on the worker. The reply queues the
+    /// LG-IPTV launch, so the episode opens and saves its progress instead of showing a search.
+    fn request_iptv_episode(&mut self, request: crate::iptv_search::EpisodeRequest) {
+        let config = iptv_search_config(&self.preferences);
+        if config.server_url.is_empty() {
+            self.notify("Configure your LG-IPTV Xtream profile first");
+            return;
+        }
+        self.iptv_search.episode_generation = self.iptv_search.episode_generation.wrapping_add(1);
+        let id = self.iptv_search.episode_generation;
+        if let Err(error) = self
+            .iptv_search_service
+            .request_episode(id, request, config)
+        {
+            self.notify(error);
+        }
+    }
+
+    /// Turns a resolved episode into the LG-IPTV deep link, or says why it is not in the account.
+    pub fn iptv_episode_reply(
+        &mut self,
+        episode: Result<crate::iptv_search::ResolvedEpisode, crate::iptv_search::EpisodeMiss>,
+    ) {
+        match episode {
+            Ok(resolved) => {
+                let recent = crate::iptv_search::IptvRecent {
+                    title: resolved.series_title,
+                    id: resolved.episode_id,
+                    extension: resolved.extension,
+                    icon: None,
+                    episode: Some(crate::iptv_search::RecentEpisode {
+                        series_id: resolved.series_id,
+                        season: resolved.season,
+                        number: resolved.episode,
+                    }),
+                };
+                self.iptv_search.episode_launch = Some(recent.play_params());
+                self.remember_iptv(recent);
+                self.dirty = true;
+            }
+            Err(crate::iptv_search::EpisodeMiss::NotFound) => {
+                self.notify(self.preferences.language.t("iptvNoResults"));
+            }
+            Err(crate::iptv_search::EpisodeMiss::Failed(error)) => self.notify(error),
+        }
+    }
+
+    /// Records a movie or episode Luma opened, newest first, replacing an older entry for it.
+    pub fn remember_iptv(&mut self, recent: crate::iptv_search::IptvRecent) {
+        let recents = &mut self.preferences.iptv_recents;
+        recents.retain(|existing| !existing.is_same_title(&recent));
+        recents.insert(0, recent);
+        recents.truncate(crate::iptv_search::MAX_RECENTS);
+    }
+
+    /// The blue-button rows: one per series, at its latest watched episode, and one per movie.
+    /// The rows are what LG-IPTV has watched, newest first; Luma's own record is the fallback.
+    /// An episode row also offers the next-episode icon, see `activate_iptv_next`.
+    pub fn iptv_recent_rows(&self) -> Vec<crate::iptv_search::IptvRecent> {
+        fn same_series_or_title(
+            a: &crate::iptv_search::IptvRecent,
+            b: &crate::iptv_search::IptvRecent,
+        ) -> bool {
+            match (&a.episode, &b.episode) {
+                (Some(x), Some(y)) => x.series_id == y.series_id,
+                (None, None) => a.id == b.id,
+                _ => false,
+            }
+        }
+        let history: Vec<crate::iptv_search::IptvRecent> =
+            if self.iptv_search.store.watched.is_empty() {
+                self.preferences.iptv_recents.clone()
+            } else {
+                self.iptv_search
+                    .store
+                    .watched
+                    .iter()
+                    .map(watched_recent)
+                    .collect()
+            };
+        let mut rows: Vec<crate::iptv_search::IptvRecent> = Vec::new();
+        for recent in history {
+            // The first entry of a series is its latest episode, so later ones are older.
+            if !rows.iter().any(|row| same_series_or_title(row, &recent)) {
+                rows.push(recent);
+            }
+        }
+        rows
+    }
+
+    /// Opens the blue-button list of movies and episodes Luma opened in LG-IPTV.
+    pub fn open_iptv_recents(&mut self) {
+        self.iptv_search.open = true;
+        self.iptv_search.recents = true;
+        self.iptv_search.query.clear();
+        self.iptv_search.results.clear();
+        self.iptv_search.error = None;
+        self.iptv_search.loading = false;
+        self.iptv_search.focus_first = false;
+        self.focus = if self.iptv_recent_rows().is_empty() {
+            Target::IptvSearchClose
+        } else {
+            Target::IptvResult(0)
+        };
+        self.dirty = true;
+    }
+
+    /// Runs one blue-button row: resume its latest episode or movie in LG-IPTV.
+    fn activate_iptv_recent(&mut self, index: usize) -> Vec<Effect> {
+        let Some(recent) = self.iptv_recent_rows().into_iter().nth(index) else {
+            return vec![];
+        };
+        self.iptv_search.open = false;
+        self.iptv_search.recents = false;
+        self.dirty = true;
+        let params = recent.play_params();
+        self.remember_iptv(recent);
+        vec![
+            Effect::Save,
+            Effect::LaunchWithParams {
+                id: "com.sharktie.iptv".into(),
+                params,
+            },
+        ]
+    }
+
+    /// Runs the next-episode icon of a blue-button row: ask the worker for the episode after it.
+    fn activate_iptv_next(&mut self, index: usize) -> Vec<Effect> {
+        let Some(recent) = self.iptv_recent_rows().into_iter().nth(index) else {
+            return vec![];
+        };
+        let Some(episode) = recent.episode else {
+            return vec![];
+        };
+        self.iptv_search.open = false;
+        self.iptv_search.recents = false;
+        self.dirty = true;
+        self.request_iptv_episode(crate::iptv_search::EpisodeRequest {
+            series_title: recent.title,
+            series_id: Some(episode.series_id),
+            season: episode.season,
+            episode: episode.number,
+            after: true,
+        });
+        vec![]
+    }
+
+    /// The LG-IPTV launch and the saved recents for an episode the worker resolved, once.
+    pub fn take_iptv_launches(&mut self) -> Vec<Effect> {
+        match self.iptv_search.episode_launch.take() {
+            Some(params) => vec![
+                Effect::Save,
+                Effect::LaunchWithParams {
+                    id: "com.sharktie.iptv".into(),
+                    params,
+                },
+            ],
+            None => Vec::new(),
+        }
+    }
+
+    /// Yellow button: reads the LG-IPTV favourites, then starts one of them at random.
+    pub fn request_random_favourite(&mut self) -> Vec<Effect> {
+        self.iptv_search.store_intent = StoreIntent::RandomFavourite;
+        vec![Effect::IptvStore]
+    }
+
+    /// The storage read the main loop owes after a TMDB series or season opened, if any.
+    pub fn take_store_refresh(&mut self) -> Vec<Effect> {
+        if std::mem::take(&mut self.iptv_search.store_wanted) {
+            vec![Effect::IptvStore]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The title of the TMDB series whose detail is open, normalised for matching LG-IPTV titles.
+    pub fn open_tmdb_series_key(&self) -> Option<String> {
+        let (section, slot) = self.tmdb_detail_card?;
+        let section = crate::tmdb::TmdbSection::ALL.get(section).copied()?;
+        let title = self.tmdb_cards(section).into_iter().nth(slot)?.title;
+        Some(crate::iptv_search::series_match_key(&title))
+    }
+
+    /// How far LG-IPTV has played an episode of the open series, from 0 to 1, when it has.
+    pub fn watched_fraction(
+        &self,
+        series_key: &str,
+        season_number: u32,
+        episode_number: u32,
+    ) -> Option<f32> {
+        self.iptv_search.store.watched.iter().find_map(|watched| {
+            let episode = watched.episode.as_ref()?;
+            let same_episode = episode.season == season_number
+                && episode.number == episode_number
+                && crate::iptv_search::series_match_key(&watched.title) == series_key;
+            (same_episode && watched.duration > 0.)
+                .then(|| (watched.position / watched.duration).clamp(0., 1.) as f32)
+        })
+    }
+
+    /// How far LG-IPTV has played the episode a Continue row resumes, from 0 to 1, when it has.
+    pub fn recent_fraction(&self, recent: &crate::iptv_search::IptvRecent) -> Option<f32> {
+        self.iptv_search.store.watched.iter().find_map(|watched| {
+            (watched.id == recent.id && watched.duration > 0.)
+                .then(|| (watched.position / watched.duration).clamp(0., 1.) as f32)
+        })
+    }
+
+    /// Blue button: opens the list at once, then fills it from what LG-IPTV has watched.
+    pub fn request_iptv_recents(&mut self) -> Vec<Effect> {
+        self.open_iptv_recents();
+        self.iptv_search.store_intent = StoreIntent::Recents;
+        vec![Effect::IptvStore]
+    }
+
+    /// The storage read finished: keeps the favourites and watched titles, then does what the
+    /// button asked for.
+    pub fn iptv_store_reply(
+        &mut self,
+        result: Result<crate::iptv_store::IptvStore, String>,
+    ) -> Vec<Effect> {
+        let intent = std::mem::take(&mut self.iptv_search.store_intent);
+        let store = match result {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!("Luma IPTV store: {error}");
+                return Vec::new();
+            }
+        };
+        let channel = match intent {
+            StoreIntent::RandomFavourite => random_favourite(&store.favourites),
+            _ => None,
+        };
+        self.iptv_search.store = store;
+        if intent == StoreIntent::Recents
+            && self.iptv_search.recents
+            && self.focus == Target::IptvSearchClose
+            && !self.iptv_recent_rows().is_empty()
+        {
+            self.focus = Target::IptvResult(0);
+        }
+        self.dirty = true;
+        match channel {
+            Some(channel_id) => vec![Effect::LaunchWithParams {
+                id: "com.sharktie.iptv".into(),
+                params: serde_json::json!({ "action": "play_live", "channel_id": channel_id }),
+            }],
+            None => Vec::new(),
+        }
+    }
+
+    pub fn search_iptv_catalog(&mut self, query: String) {
+        self.iptv_search.open = true;
+        self.iptv_search.recents = false;
+        self.iptv_search.query = query.trim().to_owned();
+        self.iptv_search.results.clear();
+        self.iptv_search.error = None;
+        self.iptv_search.generation = self.iptv_search.generation.wrapping_add(1);
+        let id = self.iptv_search.generation;
+        if self.iptv_search.query.chars().count() < 2 {
+            self.iptv_search.loading = false;
+            return;
+        }
+        let config = iptv_search_config(&self.preferences);
+        if config.server_url.is_empty() {
+            self.iptv_search.loading = false;
+            self.iptv_search.error = Some("Configure your LG-IPTV Xtream profile first".into());
+            return;
+        }
+        self.iptv_search.loading = true;
+        if let Err(error) =
+            self.iptv_search_service
+                .request(id, self.iptv_search.query.clone(), config)
+        {
+            self.iptv_search.loading = false;
+            self.iptv_search.error = Some(error);
+        }
+    }
+
+    /// Loads the IPTV catalog in the background once a profile is configured, so the first
+    /// search after launch does not wait for the provider's full lists.
+    pub fn warm_iptv_catalog(&self) {
+        let config = iptv_search_config(&self.preferences);
+        if config.server_url.is_empty() || config.username.is_empty() || config.password.is_empty()
+        {
+            return;
+        }
+        self.iptv_search_service.warm(config);
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+        self.dirty = true;
+    }
+
+    pub fn update_response(&mut self, result: Result<Option<String>, String>) {
+        match result {
+            Ok(latest) => {
+                let announce = latest.is_some() && latest != self.available_update;
+                self.available_update = latest;
+                self.update_status = crate::update::Status::Checked;
+                if announce {
+                    self.notify(self.preferences.language.t("updateAvailable"));
+                }
+            }
+            Err(error) => {
+                eprintln!("Luma update check: {error}");
+                self.update_status = crate::update::Status::Failed;
+            }
+        }
+        if matches!(self.focus, Target::CheckUpdates | Target::InstallUpdate) {
+            let target = if self.available_update.is_some() {
+                Target::InstallUpdate
+            } else {
+                Target::CheckUpdates
+            };
+            if self.focus != target {
+                self.focus = target;
+                self.pressed = None;
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn update_busy(&self) -> bool {
+        self.update_status == crate::update::Status::Checking
+            || matches!(
+                self.update,
+                crate::update::InstallStatus::Downloading(_)
+                    | crate::update::InstallStatus::Installing(_)
+            )
+    }
+
+    pub fn install_response(&mut self, response: crate::update::Response) {
+        use crate::update::{InstallStatus, Response};
+        match response {
+            Response::Progress(percent) => self.update = InstallStatus::Downloading(percent),
+            Response::Installing(version) => {
+                self.update = InstallStatus::Installing(version);
+                self.notify(self.preferences.language.t("updateRestart"));
+            }
+            Response::Finished(result) => {
+                self.available_update = None;
+                match result {
+                    Ok(()) => {
+                        self.update = InstallStatus::Idle;
+                        // This process may still run the old executable. Recheck rather
+                        // than claim that its in-memory version was replaced.
+                        self.update_status = crate::update::Status::Unchecked;
+                    }
+                    Err(error) => {
+                        eprintln!("Luma update: {error}");
+                        self.update = InstallStatus::Failed(error);
+                        self.update_status = crate::update::Status::Failed;
+                        self.notify(self.preferences.language.t("updateError"));
+                    }
+                }
+                if self.focus == Target::InstallUpdate {
+                    self.focus = Target::CheckUpdates;
+                    self.pressed = None;
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn tick(&mut self) {
+        let now = Instant::now();
+        let goal = if self.page == Page::Apps { 1. } else { 0. };
+        let dt = now
+            .duration_since(self.drawer_updated)
+            .as_secs_f32()
+            .min(0.05);
+        self.drawer_updated = now;
+        self.animate_input_status(dt);
+        if self.drawer_visibility != goal {
+            self.drawer_visibility = if self.preferences.reduced_motion {
+                goal
+            } else {
+                let step = dt / 0.3;
+                if goal > self.drawer_visibility {
+                    (self.drawer_visibility + step).min(goal)
+                } else {
+                    (self.drawer_visibility - step).max(goal)
+                }
+            };
+            self.dirty = true;
+        }
+        let recents_open = self.recents_open();
+        if recents_open || self.recents.visibility > 0. {
+            self.dirty |= self.recents.animate(
+                recents_open,
+                self.preferences.reduced_motion,
+                self.pointer,
+                Instant::now(),
+            );
+        }
+        if let Some(start) = self.panel_started {
+            self.dirty = true;
+            let duration = if self.overlay.is_some() { 120 } else { 150 };
+            if self.preferences.reduced_motion || start.elapsed() >= Duration::from_millis(duration)
+            {
+                self.panel_started = None;
+            }
+        }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, start)| start.elapsed() < Duration::from_millis(120))
+            && !self.preferences.reduced_motion
+        {
+            self.dirty = true;
+        }
+        if let Some((_, start)) = &self.previous_background {
+            self.dirty = true;
+            if self.preferences.reduced_motion
+                || start.elapsed().as_secs_f32() >= self.background_fade
+            {
+                self.previous_background = None;
+            }
+        }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, start)| start.elapsed() > Duration::from_secs(5))
+        {
+            self.notice = None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn input_status_active(&self, id: &str) -> bool {
+        let target = Target::Input(id.into());
+        (!self.pointer && self.focus == target)
+            || (self.pointer && self.hover.as_ref() == Some(&target))
+            || self.pressed.as_ref() == Some(&target)
+    }
+
+    pub fn input_status_progress(&self, id: &str) -> f32 {
+        let goal = if self.input_status_active(id) { 1. } else { 0. };
+        let t = if self.preferences.reduced_motion {
+            goal
+        } else {
+            self.input_status_visibility
+                .get(id)
+                .copied()
+                .unwrap_or(goal)
+        };
+        t * t * (3. - 2. * t)
+    }
+
+    pub(crate) fn animate_input_status(&mut self, dt: f32) {
+        self.input_status_visibility
+            .retain(|id, _| self.inventory.inputs.iter().any(|input| &input.id == id));
+        for input in &self.inventory.inputs {
+            let goal = if self.input_status_active(&input.id) {
+                1.
+            } else {
+                0.
+            };
+            let value = self
+                .input_status_visibility
+                .entry(input.id.clone())
+                .or_insert(goal);
+            if *value != goal {
+                *value = if self.preferences.reduced_motion {
+                    goal
+                } else if goal > *value {
+                    (*value + dt / 0.16).min(goal)
+                } else {
+                    (*value - dt / 0.16).max(goal)
+                };
+                self.dirty = true;
+            }
+        }
+    }
+
+    pub fn page_index(&self) -> usize {
+        match self.page {
+            Page::Home => self.media.index(),
+            Page::Apps => self.media.index(),
+            Page::Settings => MediaTab::ALL.len(),
+        }
+    }
+
+    pub fn animating(&self) -> bool {
+        (self.drawer_visibility != if self.page == Page::Apps { 1. } else { 0. })
+            || (!self.preferences.reduced_motion
+                && self.input_status_visibility.iter().any(|(id, value)| {
+                    *value != if self.input_status_active(id) { 1. } else { 0. }
+                }))
+            || ((self.recents_open() || self.recents.visibility > 0.)
+                && (self.recents.visibility != if self.recents_open() { 1. } else { 0. }
+                    || self.recents.cards_animating(self.pointer)))
+            || self.previous_background.is_some()
+            || self.panel_started.is_some()
+            || (!self.preferences.reduced_motion
+                && self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|(_, start)| start.elapsed() < Duration::from_millis(120)))
+    }
+
+    /// Home's lifecycle relaunch returns directly to Home, even from an overlay.
+    pub fn return_home(&mut self) -> Vec<Effect> {
+        // Commit keyboard drafts before open() clears their settings subpage.
+        let pending = self.finish_text_input();
+        self.recents.pending = None;
+        self.recents.visibility = 0.;
+        self.recents.closing_focus = None;
+        self.wallpaper_upload = None;
+        self.pointer = false;
+        self.hover = None;
+        self.pressed = None;
+        self.open(0);
+        // A system relaunch reveals Home directly, not the previous app's drawer
+        // closing over it. Ordinary navigation keeps its open/close animation.
+        self.drawer_visibility = 0.;
+        pending
+    }
+
+    /// Shows one content tab on the home page and keeps focus on that tab.
+    pub fn open_media(&mut self, media: MediaTab) {
+        self.media = media;
+        self.open(0);
+        self.focus = Target::Nav(self.page_index());
+    }
+
+    pub fn screen_off_response(
+        &mut self,
+        _request: Option<u32>,
+        result: Result<u32, String>,
+    ) -> Vec<Effect> {
+        self.screen_off_busy = false;
+        self.dirty = true;
+        match result {
+            Ok(minutes) => {
+                // The countdown starts when the TV confirms the delay; zero switches the timer off.
+                self.screen_off_timer = (minutes > 0).then(|| ScreenOffTimer {
+                    minutes,
+                    started: Instant::now(),
+                });
+                vec![]
+            }
+            Err(error) => {
+                eprintln!("MonsLuma screen-off timer: {error}");
+                self.notify(self.preferences.language.t("screenOffTimerError"));
+                vec![]
+            }
+        }
+    }
+
+    /// Minutes left on Luma's screen-off timer, rounded up; `None` while no timer is running.
+    pub fn screen_off_remaining(&self) -> Option<u32> {
+        let timer = self.screen_off_timer.as_ref()?;
+        let total = Duration::from_secs(u64::from(timer.minutes) * 60);
+        let left = total.checked_sub(timer.started.elapsed())?;
+        u32::try_from(left.as_secs().div_ceil(60).max(1)).ok()
+    }
+
+    /// The row's value: the countdown while a timer runs, and nothing while it is off.
+    pub fn screen_off_value(&self) -> Option<String> {
+        self.screen_off_remaining()
+            .map(|minutes| format!("{minutes} min"))
+    }
+
+    pub fn open(&mut self, index: usize) {
+        self.weather.cancel_search();
+        self.page = match index {
+            1 => Page::Apps,
+            2 => Page::Settings,
+            _ => Page::Home,
+        };
+        self.focus = Target::Nav(self.page_index());
+        self.scroll = 0.;
+        if self.page == Page::Home {
+            self.home_scroll = 0.;
+        }
+        self.query.clear();
+        self.filter = 0;
+        self.overlay = None;
+        self.moving = None;
+        self.subpage = None;
+        self.panel_started = None;
+        if self.page == Page::Home {
+            self.focus = self.first_content();
+        } else if self.page == Page::Settings {
+            self.section = 0;
+            self.focus = Target::Sidebar(0);
+        }
+        self.drawer_updated = Instant::now();
+        if self.preferences.reduced_motion {
+            self.drawer_visibility = if self.page == Page::Apps { 1. } else { 0. };
+        }
+        self.dirty = true;
+    }
+
+    pub fn managing_apps(&self) -> bool {
+        self.page == Page::Settings && self.section == APPS_SECTION && self.subpage.is_none()
+    }
+
+    pub fn drawer_progress(&self) -> f32 {
+        let t = self.drawer_visibility;
+        t * t * (3. - 2. * t)
+    }
+
+    /// The fading grid's opacity. With smooth_drawer_fade it is opaque from 70% of the motion
+    /// on: translucent cards cost the GPU their whole backdrop and shadow, so a shorter fade
+    /// keeps the motion's last frames on the opaque path.
+    pub fn drawer_content_alpha(&self) -> f32 {
+        if self.preferences.smooth_drawer_fade {
+            (self.drawer_progress() / 0.7).min(1.)
+        } else {
+            self.drawer_progress()
+        }
+    }
+
+    pub fn dock_y(&self) -> f32 {
+        let home_y = match self.preferences.app_drawer_style {
+            // Leave 57.6px below the glass, with room for the 24px app-row peek.
+            crate::model::AppDrawerStyle::Tvos => 844.,
+            // Leave 48 logical pixels below the glass, including its 24px card padding.
+            crate::model::AppDrawerStyle::Minimal => 853.6,
+        };
+        home_y - (home_y - 164.8) * self.drawer_progress()
+    }
+
+    pub fn apps(&self) -> Vec<&App> {
+        if self.page == Page::Home {
+            return self.dock_apps();
+        }
+        self.app_list(self.page == Page::Apps)
+    }
+
+    pub fn drawer_apps(&self) -> Vec<&App> {
+        self.app_list(true)
+    }
+
+    /// Count successful app launches only, never inputs, system actions or preview cards.
+    pub fn record_app_launch(&mut self, id: &str) -> Vec<Effect> {
+        if !self.inventory.apps.iter().any(|app| app.id == id)
+            || crate::scroll_preview::is_placeholder(id)
+            || self.preferences.custom_tile(id).is_some()
+        {
+            return vec![];
+        }
+        let count = self
+            .preferences
+            .app_launch_counts
+            .entry(id.into())
+            .or_default();
+        *count = count.saturating_add(1);
+        self.dirty = true;
+        vec![Effect::Save]
+    }
+
+    fn app_list(&self, drawer: bool) -> Vec<&App> {
+        let ids = self.preferences.favorites(&self.inventory.apps);
+        let dock = if drawer { self.dock_apps() } else { vec![] };
+        let mut apps: Vec<_> = self
+            .inventory
+            .apps
+            .iter()
+            .filter(|app| {
+                (self.managing_apps() || !self.preferences.hidden.contains(&app.id))
+                    && (!drawer || !dock.iter().any(|pinned| pinned.id == app.id))
+            })
+            .collect();
+        apps.sort_by_cached_key(|app| {
+            let rank = ids
+                .iter()
+                .position(|id| id == &app.id)
+                .unwrap_or(usize::MAX);
+            (rank, self.preferences.app_sort_key(app))
+        });
+        apps
+    }
+
+    pub fn favorite_apps(&self) -> Vec<&App> {
+        self.preferences
+            .favorites(&self.inventory.apps)
+            .iter()
+            .filter(|id| !self.preferences.hidden.contains(id))
+            .filter_map(|id| self.inventory.apps.iter().find(|app| &app.id == id))
+            .collect()
+    }
+
+    /// Backfill the six visible dock slots without changing saved favorites.
+    pub fn dock_apps(&self) -> Vec<&App> {
+        let mut apps = self.favorite_apps();
+        if apps.len() < HOME_DOCK_SLOTS {
+            let mut remaining: Vec<_> = self
+                .inventory
+                .apps
+                .iter()
+                .filter(|app| {
+                    !self.preferences.hidden.contains(&app.id)
+                        && !apps.iter().any(|pinned| pinned.id == app.id)
+                })
+                .collect();
+            remaining.sort_by_cached_key(|app| self.preferences.app_sort_key(app));
+            apps.extend(remaining.into_iter().take(HOME_DOCK_SLOTS - apps.len()));
+        }
+        apps
+    }
+
+    pub fn content_viewport(&self) -> Rect {
+        Rect::new(64., 108.8, 1792., 1080. - 108.8)
+    }
+
+    fn scroll_bottom(&self) -> f32 {
+        let viewport = self.content_viewport();
+        viewport.y + viewport.h
+            - if self.page == Page::Settings {
+                if self.subpage == Some(Subpage::Language)
+                    || ((self.section == 1 || self.section == APPS_SECTION)
+                        && self.subpage.is_none())
+                {
+                    SETTINGS_LIST_BOTTOM_PADDING
+                } else {
+                    SETTINGS_BOTTOM_PADDING
+                }
+            } else if self.page == Page::Apps {
+                // Scroll card-only hit regions far enough to reveal their names too.
+                DRAWER_PADDING
+                    + if self.preferences.show_drawer_app_names {
+                        DRAWER_NAME_TOP + DRAWER_NAME_HEIGHT
+                    } else {
+                        0.
+                    }
+            } else {
+                12.
+            }
+    }
+
+    /// The favourites' glass card: their tiles scroll, draw and take pointer input only inside it.
+    pub fn favorites_viewport(&self) -> Rect {
+        // dock_apps backfills from all visible apps. For pointer/wheel events we
+        // only need the number of occupied slots, not their sorted order.
+        let slots = self
+            .inventory
+            .apps
+            .iter()
+            .filter(|app| !self.preferences.hidden.contains(&app.id))
+            .take(HOME_DOCK_SLOTS)
+            .count();
+        self.dock_viewport_for(slots)
+    }
+
+    pub fn dock_viewport_for(&self, count: usize) -> Rect {
+        let content = self.content_viewport();
+        let tiles = if count <= HOME_DOCK_SLOTS {
+            HOME_TILE_WIDTH + (count.saturating_sub(1)) as f32 * HOME_TILE_PITCH
+        } else {
+            // Overflow: use full strip width for scrolling
+            HOME_STRIP_RIGHT - HOME_STRIP_LEFT
+        };
+        let width = tiles + 2. * HOME_DOCK_PADDING;
+        Rect::new((1920. - width) / 2., content.y, width, content.h)
+    }
+
+    pub fn apps_viewport(&self) -> Rect {
+        let content = self.content_viewport();
+        // Let scrolling cards continue behind the floating dock, up to its card edge.
+        let top = 164.8;
+        Rect::new(content.x, top, content.w, content.y + content.h - top)
+    }
+
+    pub fn drawer_grid_top(&self) -> f32 {
+        // Pinned artwork height, glass inset, then the matching outer list padding.
+        164.8 + 154.4 + 24. + DRAWER_PADDING
+    }
+
+    pub fn app_settings_viewport(&self) -> Rect {
+        Rect::new(620., 148.8, 1160., 1080. - 148.8)
+    }
+
+    pub fn backgrounds_viewport(&self) -> Rect {
+        let content = self.content_viewport();
+        Rect::new(620., 244.8, 1160., content.y + content.h - 244.8)
+    }
+
+    pub fn attributions_viewport(&self) -> Rect {
+        Rect::new(640., 164.8, 1120., 1080. - 164.8 - SETTINGS_BOTTOM_PADDING)
+    }
+
+    fn scroll_attributions(&mut self, controls: &[Control], delta: f32) {
+        let viewport = self.attributions_viewport();
+        let height = controls
+            .iter()
+            .find(|control| control.target == Target::AttributionText)
+            .map_or(viewport.h, |control| control.rect.h);
+        self.scroll = (self.scroll + delta).clamp(0., (height - viewport.h).max(0.));
+        self.dirty = true;
+    }
+
+    pub fn hit_test(&self, controls: &[Control], x: f32, y: f32) -> Option<Target> {
+        controls
+            .iter()
+            .rev()
+            .find(|control| {
+                // Moving presentations are not pointer targets until they reach their layout.
+                if matches!(control.target, Target::App(_) | Target::DockApp(_))
+                    && ((self.page == Page::Apps && self.drawer_visibility < 1.)
+                        || (self.page == Page::Home && self.drawer_visibility > 0.))
+                {
+                    return false;
+                }
+                let viewport = if control.target == Target::AttributionText {
+                    self.attributions_viewport()
+                } else if (self.page == Page::Home && matches!(control.target, Target::App(_)))
+                    || matches!(control.target, Target::DockApp(_))
+                {
+                    self.favorites_viewport()
+                } else if matches!(control.target, Target::Background(_)) {
+                    self.backgrounds_viewport()
+                } else if self.managing_apps() && matches!(control.target, Target::App(_)) {
+                    self.app_settings_viewport()
+                } else if self.page == Page::Apps {
+                    self.apps_viewport()
+                } else {
+                    self.content_viewport()
+                };
+                control.rect.contains(x, y) && (!control.scrollable || viewport.contains(x, y))
+            })
+            .map(|control| control.target.clone())
+    }
+
+    /// Returns whether this wheel event scrolled favorites, so a pending card press is cancelled.
+    pub fn wheel_scroll(
+        &mut self,
+        controls: &[Control],
+        position: Option<(f32, f32)>,
+        x: i32,
+        y: i32,
+    ) -> bool {
+        if self.page == Page::Settings
+            && self.subpage == Some(Subpage::Attributions)
+            && self.overlay.is_none()
+        {
+            if position.is_none_or(|(x, y)| self.attributions_viewport().contains(x, y)) {
+                self.scroll_attributions(controls, -y as f32 * 90.);
+                self.pointer = true;
+            }
+            return false;
+        }
+        let backgrounds =
+            self.page == Page::Settings && self.section == 1 && self.subpage.is_none();
+        if self.managing_apps()
+            && position.is_some_and(|(x, y)| !self.app_settings_viewport().contains(x, y))
+        {
+            return false;
+        }
+        if backgrounds && position.is_some_and(|(x, y)| !self.backgrounds_viewport().contains(x, y))
+        {
+            return false;
+        }
+        let over_favorites = (self.page == Page::Home || self.page == Page::Apps)
+            && position.is_some_and(|(x, y)| {
+                self.favorites_viewport().contains(x, y)
+                    && controls.iter().any(|control| {
+                        (self.page == Page::Home && matches!(control.target, Target::App(_))
+                            || matches!(control.target, Target::DockApp(_)))
+                            && control.rect.contains(x, y)
+                    })
+            });
+        let favorites =
+            (self.page == Page::Home || self.page == Page::Apps) && (x != 0 || over_favorites);
+        if favorites {
+            self.scroll_favorites((if x != 0 { x } else { -y }) as f32 * HOME_TILE_PITCH);
+        } else {
+            let bottom = self.scroll_bottom();
+            let max = controls
+                .iter()
+                .filter(|c| {
+                    c.scrollable && (!backgrounds || matches!(c.target, Target::Background(_)))
+                })
+                .map(|c| c.rect.y + c.rect.h + self.scroll - bottom)
+                .fold(0., f32::max);
+            self.scroll = (self.scroll - y as f32 * 90.).clamp(0., max.max(0.));
+        }
+        self.pointer = true;
+        self.dirty = true;
+        favorites
+    }
+
+    pub fn scroll_favorites(&mut self, delta: f32) {
+        let count = self.dock_apps().len();
+        let content = if count == 0 {
+            0.
+        } else {
+            (count - 1) as f32 * HOME_TILE_PITCH + HOME_TILE_WIDTH
+        };
+        let max = (content - (HOME_STRIP_RIGHT - HOME_STRIP_LEFT)).max(0.);
+        let next = (self.home_scroll + delta).clamp(0., max.max(0.));
+        if next != self.home_scroll {
+            self.home_scroll = next;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_inventory(&mut self, next: Inventory, warning: Option<String>) {
+        self.inventory.apps = next.apps;
+        self.sync_custom_tiles();
+        if let Some(warning) = warning {
+            self.notify(warning);
+        } else {
+            self.inventory.inputs = next.inputs;
+        }
+        self.loading = false;
+        self.error = None;
+        self.inventory_failures = 0;
+        self.dirty = true;
+        self.reconcile_focus();
+    }
+
+    /// Replace only input status; leave installed apps, artwork and saved preferences alone.
+    pub fn set_inputs(&mut self, inputs: Vec<crate::model::Input>) {
+        if self.inventory.inputs == inputs {
+            return;
+        }
+        self.inventory.inputs = inputs;
+        self.dirty = true;
+        self.reconcile_focus();
+        let missing = |id: &str| !self.inventory.inputs.iter().any(|input| input.id == id);
+        if self.page == Page::Settings
+            && (matches!(&self.subpage, Some(Subpage::Input(id) | Subpage::InputIcons(id)) if missing(id))
+                || matches!(&self.focus, Target::InputMode(id) if missing(id)))
+        {
+            self.section = INPUTS_SECTION;
+            self.subpage = None;
+            self.scroll = 0.;
+            self.focus = self
+                .inventory
+                .inputs
+                .first()
+                .map_or(Target::Sidebar(INPUTS_SECTION), |input| {
+                    Target::InputMode(input.id.clone())
+                });
+        }
+    }
+
+    /// A failed inventory load. Right after a cold boot, or when the TV is short of memory, the
+    /// Homebrew service that reads the inventory can take longer than one request allows. While
+    /// no apps are shown yet, the screen keeps loading and the caller retries after the returned
+    /// delay; the error and its Retry button only appear once those retries are used up.
+    /// Custom tiles come from preferences, not the TV, so they don't count as loaded apps.
+    pub fn inventory_failed(&mut self, error: String) -> Option<Duration> {
+        self.dirty = true;
+        let no_tv_apps = self
+            .inventory
+            .apps
+            .iter()
+            .all(|app| app.id.starts_with(CUSTOM_TILE_PREFIX));
+        if no_tv_apps && self.inventory_failures < INVENTORY_RETRIES {
+            self.inventory_failures += 1;
+            return Some(INVENTORY_RETRY_DELAY);
+        }
+        self.inventory_failures = 0;
+        self.loading = false;
+        self.error = Some(error);
+        None
+    }
+
+    /// Custom webhook tiles are never read from the TV. They are merged into
+    /// the inventory on every refresh and edit, so favoriting, hiding and
+    /// search treat them like any other app.
+    pub fn sync_custom_tiles(&mut self) {
+        self.inventory
+            .apps
+            .retain(|app| !app.id.starts_with(CUSTOM_TILE_PREFIX));
+        self.inventory.apps.extend(self.preferences.custom_apps());
+        self.dirty = true;
+    }
+
+    pub fn reconcile_focus(&mut self) {
+        if self.page == Page::Home {
+            self.scroll_favorites(0.);
+        }
+        if let Target::App(id) = &self.focus
+            && !self.apps().iter().any(|app| &app.id == id)
+        {
+            self.focus = self.first_content();
+        }
+        if let Target::DockApp(id) = &self.focus
+            && !self.dock_apps().iter().any(|app| &app.id == id)
+        {
+            self.focus = self.first_content();
+        }
+        if let Target::Input(id) = &self.focus
+            && !self
+                .inventory
+                .inputs
+                .iter()
+                .any(|input| &input.id == id && self.preferences.input_visible(input))
+        {
+            self.focus = self.first_input_target();
+        }
+        if matches!(self.overlay, Some(Overlay::Inputs))
+            && self.focus == Target::InputsMenu
+            && let Some(input) = self
+                .inventory
+                .inputs
+                .iter()
+                .find(|input| self.preferences.input_visible(input))
+        {
+            self.focus = Target::Input(input.id.clone());
+        }
+    }
+
+    /// Home: the top row of TMDB rail cards below the focused header control, nearest to it.
+    fn home_header_card(&self, controls: &[Control]) -> Option<Target> {
+        if self.page != Page::Home || self.overlay.is_some() {
+            return None;
+        }
+        let focused = controls.iter().find(|c| c.target == self.focus)?;
+        let (x, bottom) = (focused.rect.center().0, focused.rect.y + focused.rect.h);
+        home_nearest(controls, x, false, |c| {
+            matches!(c.target, Target::TmdbCard(..)) && c.rect.y >= bottom - 1.
+        })
+    }
+
+    pub fn first_content(&self) -> Target {
+        match self.page {
+            Page::Home => self
+                .apps()
+                .get(((self.home_scroll - 0.01).max(0.) / HOME_TILE_PITCH).ceil() as usize)
+                .map(|app| Target::App(app.id.clone()))
+                .unwrap_or(if self.error.is_some() {
+                    Target::Retry
+                } else if self.preferences.weather_visible()
+                    && self.preferences.weather_location.is_none()
+                {
+                    Target::WeatherConfigure
+                } else {
+                    Target::SettingsMenu
+                }),
+            Page::Apps => self
+                .apps()
+                .first()
+                .map(|app| Target::App(app.id.clone()))
+                .or_else(|| {
+                    self.dock_apps()
+                        .first()
+                        .map(|app| Target::DockApp(app.id.clone()))
+                })
+                .unwrap_or(Target::SettingsMenu),
+            Page::Settings => Target::Sidebar(0),
+        }
+    }
+
+    pub fn first_input_target(&self) -> Target {
+        self.inventory
+            .inputs
+            .iter()
+            .find(|input| self.preferences.input_visible(input))
+            .map_or(Target::SettingsMenu, |input| {
+                Target::Input(input.id.clone())
+            })
+    }
+
+    pub fn focus(&mut self, target: Target, controls: &[Control]) {
+        if matches!(self.subpage, Some(Subpage::WidgetPosition(_)))
+            && let Target::Choice(cell) = target
+        {
+            self.widget_position_cell = cell;
+        }
+        self.pointer = false;
+        self.focus = target;
+        self.reveal_focus(controls);
+        if let Target::Sidebar(section) = self.focus {
+            if self.subpage == Some(Subpage::WeatherLocation) {
+                self.weather.cancel_search();
+            }
+            self.section = section;
+            self.subpage = None;
+        }
+        self.dirty = true;
+    }
+
+    /// Remote focus is revealed after layout changes, including hide/reorder.
+    /// Pointer paths deliberately do not call this method.
+    pub fn reveal_focus(&mut self, controls: &[Control]) -> bool {
+        let previous = self.scroll;
+        let previous_home = self.home_scroll;
+        if let Some(control) = controls.iter().find(|c| c.target == self.focus) {
+            if (self.page == Page::Home && matches!(self.focus, Target::App(_)))
+                || matches!(self.focus, Target::DockApp(_))
+            {
+                if control.rect.x < HOME_STRIP_LEFT {
+                    self.home_scroll += control.rect.x - HOME_STRIP_LEFT;
+                } else if control.rect.x + control.rect.w > HOME_STRIP_RIGHT {
+                    self.home_scroll += control.rect.x + control.rect.w - HOME_STRIP_RIGHT;
+                }
+            }
+            if matches!(
+                self.focus,
+                Target::Nav(_)
+                    | Target::InputsMenu
+                    | Target::Input(_)
+                    | Target::SettingsMenu
+                    | Target::LumaSettings
+                    | Target::Filter(_)
+                    | Target::Search
+                    | Target::Sidebar(_)
+            ) {
+                self.scroll = 0.;
+            } else if control.scrollable
+                && !matches!(self.focus, Target::DockApp(_) | Target::AttributionText)
+                && self.page != Page::Home
+            {
+                let top = if self.managing_apps() {
+                    self.app_settings_viewport().y + 16.
+                } else if matches!(self.focus, Target::Background(_)) {
+                    self.backgrounds_viewport().y + 8.
+                } else if self.page == Page::Apps {
+                    // Remote focus stays below the dock even though cards can draw behind it.
+                    self.drawer_grid_top() - 8.
+                } else {
+                    120.8
+                };
+                if control.rect.y < top {
+                    self.scroll = (self.scroll + control.rect.y - top).max(0.);
+                }
+                let bottom = self.scroll_bottom();
+                if control.rect.y + control.rect.h > bottom {
+                    self.scroll += control.rect.y + control.rect.h - bottom;
+                }
+            }
+        }
+        if self.page == Page::Home || self.page == Page::Apps {
+            self.scroll_favorites(0.);
+        }
+        if self.scroll != previous || self.home_scroll != previous_home {
+            self.dirty = true;
+        }
+        self.scroll != previous || self.home_scroll != previous_home
+    }
+
+    /// Hover and pointer-down must not move the control before pointer-up.
+    pub fn pointer_focus(&mut self, target: Target) {
+        if matches!(self.subpage, Some(Subpage::WidgetPosition(_)))
+            && let Target::Choice(cell) = target
+        {
+            self.widget_position_cell = cell;
+        }
+        if !self.pointer {
+            self.dirty = true;
+        }
+        self.pointer = true;
+        if self.focus == target {
+            return;
+        }
+        if let Target::Sidebar(section) = target {
+            if self.subpage == Some(Subpage::WeatherLocation) {
+                self.weather.cancel_search();
+            }
+            if self.section != section || self.subpage.is_some() {
+                self.scroll = 0.;
+            }
+            self.section = section;
+            self.subpage = None;
+        }
+        self.focus = target;
+        self.dirty = true;
+    }
+
+    pub fn hidden_count(&self) -> usize {
+        self.inventory
+            .apps
+            .iter()
+            .filter(|app| self.preferences.hidden.contains(&app.id))
+            .count()
+    }
+
+    pub fn background_count(&self) -> usize {
+        self.background_ids().count()
+    }
+
+    pub fn cycle_wallpaper(&mut self, now: u64) -> bool {
+        let ids: Vec<_> = self
+            .background_ids()
+            .filter(|id| self.deleting_wallpaper.as_deref() != Some(*id))
+            .map(str::to_owned)
+            .collect();
+        let next = crate::wallpaper_cycle::next(&ids, &self.preferences.background);
+        self.preferences.wallpaper_changed = now;
+        let Some(id) = next else {
+            return false;
+        };
+        if self.preferences.reduced_motion {
+            self.previous_background = None;
+        } else {
+            self.previous_background = Some((self.preferences.background.clone(), Instant::now()));
+            self.background_fade = CYCLE_FADE;
+        }
+        self.preferences.background = id;
+        self.dirty = true;
+        true
+    }
+
+    pub fn background_id(&self, index: usize) -> Option<&str> {
+        self.background_ids().nth(index)
+    }
+
+    fn background_ids(&self) -> impl Iterator<Item = &str> {
+        BACKGROUNDS
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| {
+                *id == self.preferences.background
+                    || !self
+                        .preferences
+                        .deleted_backgrounds
+                        .iter()
+                        .any(|deleted| deleted == id)
+            })
+            .chain(self.wallpapers.iter().map(|item| item.id.as_str()))
+    }
+
+    pub fn can_delete_background(&self, id: &str) -> bool {
+        id != self.preferences.background && self.background_ids().any(|known| known == id)
+    }
+
+    fn background_target(&self, id: &str) -> Target {
+        Target::Background(
+            self.background_ids()
+                .position(|known| known == id)
+                .unwrap_or(0),
+        )
+    }
+
+    pub fn wallpaper_deleted(&mut self, id: String, result: Result<(), String>) {
+        if self.deleting_wallpaper.as_deref() != Some(&id) {
+            return;
+        }
+        self.deleting_wallpaper = None;
+        if let Err(error) = result {
+            eprintln!("Luma background deletion: {error}");
+            self.notify(self.preferences.language.t("deleteBackgroundError"));
+            return;
+        }
+        self.finish_background_delete(&id);
+    }
+
+    fn finish_background_delete(&mut self, id: &str) {
+        let index = self
+            .background_ids()
+            .position(|known| known == id)
+            .unwrap_or(0);
+        let focused = match self.focus {
+            Target::Background(index) => self.background_id(index).map(str::to_owned),
+            _ => None,
+        };
+        self.wallpapers.retain(|item| item.id != id);
+        if BACKGROUNDS.iter().any(|(known, _)| *known == id) {
+            self.preferences.deleted_backgrounds.push(id.to_owned());
+        }
+        if matches!(&self.overlay, Some(Overlay::BackgroundOptions { id: current, .. } | Overlay::BackgroundDelete { id: current, .. }) if current == id)
+        {
+            self.overlay = None;
+            self.panel_started = None;
+            self.focus = Target::Background(index.min(self.background_count().saturating_sub(1)));
+            self.pointer = false;
+        } else if let Some(focused) = focused {
+            self.focus = self.background_target(&focused);
+        }
+        self.pressed = None;
+        self.notify(self.preferences.language.t("backgroundDeleted"));
+    }
+
+    pub fn set_wallpapers(&mut self, wallpapers: Vec<crate::wallpapers::Wallpaper>) {
+        // A newly uploaded ID can sort before existing entries. Keep the focused
+        // image, rather than moving the pointer's target to a different photograph.
+        let focused_id = if let Target::Background(index) = self.focus {
+            self.background_id(index).map(str::to_owned)
+        } else {
+            None
+        };
+        self.wallpapers = wallpapers;
+        if let Some(
+            Overlay::BackgroundOptions { id, restore } | Overlay::BackgroundDelete { id, restore },
+        ) = &self.overlay
+            && !self.background_ids().any(|known| known == id)
+        {
+            let index = if let Target::Background(index) = restore {
+                *index
+            } else {
+                0
+            };
+            self.focus = Target::Background(index.min(self.background_count().saturating_sub(1)));
+            self.overlay = None;
+            self.panel_started = None;
+            self.pressed = None;
+            self.pointer = false;
+        }
+        if let Some(id) = focused_id {
+            let index = (0..self.background_count())
+                .find(|&i| self.background_id(i) == Some(id.as_str()))
+                .unwrap_or(0);
+            self.focus = Target::Background(index);
+        }
+        self.dirty = true;
+    }
+
+    fn open_widget_catalog(&mut self, cell: usize) {
+        self.overlay = Some(Overlay::WidgetCatalog {
+            cell,
+            restore: self.focus.clone(),
+        });
+        self.focus = HomeWidget::ALL
+            .into_iter()
+            .find_map(|kind| self.preferences.available_widget(kind))
+            .map_or(Target::CloseDialog, Target::AddWidget);
+        self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+    }
+
+    fn section_entry(&self) -> Target {
+        match self.section {
+            1 => Target::Background(
+                (0..self.background_count())
+                    .position(|index| {
+                        self.background_id(index) == Some(self.preferences.background.as_str())
+                    })
+                    .unwrap_or(0),
+            ),
+            WIDGETS_SECTION => Target::WidgetAdd,
+            INPUTS_SECTION => self
+                .inventory
+                .inputs
+                .first()
+                .map_or(Target::Setting(3), |input| {
+                    Target::InputMode(input.id.clone())
+                }),
+            APPS_SECTION => self
+                .apps()
+                .first()
+                .map_or(Target::Sidebar(APPS_SECTION), |app| {
+                    Target::App(app.id.clone())
+                }),
+            SYSTEM_SECTION if self.available_update.is_some() => Target::InstallUpdate,
+            SYSTEM_SECTION => Target::CheckUpdates,
+            _ => Target::Setting(1),
+        }
+    }
+
+    fn close_subpage(&mut self) {
+        if self.subpage == Some(Subpage::WeatherLocation) {
+            self.weather.cancel_search();
+        }
+        self.panel_started = None;
+        self.pointer = false;
+        self.focus = match self.subpage.take() {
+            Some(Subpage::Market(kind)) => {
+                Target::WidgetCell(self.preferences.widget_position(kind).cell())
+            }
+            Some(Subpage::WidgetPosition(widget)) => {
+                Target::WidgetCell(self.preferences.widget_position(widget).cell())
+            }
+            Some(Subpage::Greeting) => {
+                Target::WidgetCell(self.preferences.greeting_position.cell())
+            }
+            Some(Subpage::DateFormat) => {
+                self.subpage = Some(Subpage::Greeting);
+                Target::DateFormat
+            }
+            Some(Subpage::Weather) => {
+                Target::WidgetCell(self.preferences.widget_position(self.active_weather).cell())
+            }
+            Some(Subpage::Shortcuts) => Target::Widget(2),
+            Some(Subpage::Clock) => Target::Setting(1),
+            Some(Subpage::ClockFormat) => {
+                self.subpage = Some(Subpage::Clock);
+                Target::ClockFormat
+            }
+            Some(Subpage::TimeFormat) => {
+                self.subpage = Some(Subpage::Clock);
+                Target::ClockTimeFormat
+            }
+            Some(Subpage::InputIcons(id)) => {
+                self.subpage = Some(Subpage::Input(id));
+                Target::InputIcon
+            }
+            Some(Subpage::Input(id)) => {
+                self.section = INPUTS_SECTION;
+                Target::InputMode(id)
+            }
+            Some(Subpage::WeatherLocation) => {
+                self.subpage = Some(Subpage::Weather);
+                Target::WeatherLocation
+            }
+            Some(Subpage::Temperature) => {
+                self.subpage = Some(Subpage::Weather);
+                Target::WeatherTemperature
+            }
+            Some(Subpage::WeatherStyle) => {
+                self.subpage = Some(Subpage::Weather);
+                Target::WeatherStyle
+            }
+            Some(Subpage::WeatherIcons) => {
+                self.subpage = Some(Subpage::WeatherStyle);
+                Target::WeatherIcons
+            }
+            Some(Subpage::Attributions) => Target::Attributions,
+            Some(Subpage::Language) => Target::Setting(4),
+            Some(Subpage::TextRendering) => Target::Setting(7),
+            Some(Subpage::AppSorting) => {
+                self.subpage = Some(Subpage::AppDrawer);
+                Target::Setting(10)
+            }
+            Some(Subpage::AppDrawerStyle) => {
+                self.subpage = Some(Subpage::AppDrawer);
+                Target::Setting(15)
+            }
+            Some(Subpage::AppDrawer) => Target::Setting(13),
+            Some(Subpage::RecentApps) => Target::Setting(12),
+            Some(Subpage::IptvSearchSettings) => Target::Setting(21),
+            None => Target::Sidebar(self.section),
+        };
+        self.scroll = 0.;
+        self.dirty = true;
+    }
+
+    /// The energy or timer pill that sits under the focused dock app, if there is one.
+    fn home_pill_below(&self, controls: &[Control]) -> Option<Target> {
+        let focused = controls.iter().find(|c| c.target == self.focus)?;
+        let (x, middle) = (
+            focused.rect.center().0,
+            focused.rect.y + focused.rect.h / 2.,
+        );
+        home_nearest(controls, x, false, |c| {
+            matches!(
+                c.target,
+                Target::Setting(crate::state::ENERGY_SAVING_SETTING)
+                    | Target::Setting(crate::state::SCREEN_OFF_SETTING)
+            ) && c.rect.y > middle
+        })
+    }
+
+    /// Moves focus inside the TMDB detail view: seasons on the left, episodes on the right.
+    /// Returns false when the focus is outside the detail view.
+    fn tmdb_detail_direction(&mut self, direction: Direction, controls: &[Control]) -> bool {
+        let seasons = self.tmdb_detail_seasons.len();
+        let episodes = self.tmdb_detail_episodes.len();
+        let next = match (self.focus.clone(), direction) {
+            (Target::TmdbDetail { .. }, _) if seasons > 0 => Target::TmdbSeason(0),
+            (Target::TmdbSeason(index), Direction::Down) if index + 1 < seasons => {
+                Target::TmdbSeason(index + 1)
+            }
+            (Target::TmdbSeason(index), Direction::Up) if index > 0 => {
+                Target::TmdbSeason(index - 1)
+            }
+            (Target::TmdbSeason(_), Direction::Right) if episodes > 0 => Target::TmdbEpisode(0),
+            (Target::TmdbEpisode(index), Direction::Down) if index + 1 < episodes => {
+                Target::TmdbEpisode(index + 1)
+            }
+            (Target::TmdbEpisode(index), Direction::Up) if index > 0 => {
+                Target::TmdbEpisode(index - 1)
+            }
+            (Target::TmdbEpisode(_), Direction::Left) => match self.tmdb_detail_season {
+                Some(season) => Target::TmdbSeason(season),
+                None => return true,
+            },
+            // Edges of the lists stay put; the detail view keeps the focus.
+            (Target::TmdbDetail { .. } | Target::TmdbSeason(_) | Target::TmdbEpisode(_), _) => {
+                return true;
+            }
+            _ => return false,
+        };
+        self.focus(next, controls);
+        true
+    }
+
+    pub fn direction(&mut self, direction: Direction, controls: &[Control]) -> Vec<Effect> {
+        self.pointer = false;
+        self.dirty = true;
+        if self.recents_open() {
+            return self.recent_direction(direction);
+        }
+        if matches!(self.overlay, Some(Overlay::TmdbFavorites { .. }))
+            && self.favorites_direction(direction)
+        {
+            return vec![];
+        }
+        if self.overlay.is_none() && self.tmdb_detail_direction(direction, controls) {
+            return vec![];
+        }
+        if self.overlay.is_none()
+            && self.page == Page::Settings
+            && self.subpage == Some(Subpage::Attributions)
+            && self.focus == Target::AttributionText
+        {
+            match direction {
+                Direction::Up => self.scroll_attributions(controls, -180.),
+                Direction::Down => self.scroll_attributions(controls, 180.),
+                Direction::Left => self.close_subpage(),
+                Direction::Right => {}
+            }
+            return vec![];
+        }
+        if self.overlay.is_none()
+            && self.page == Page::Settings
+            && self.section == WIDGETS_SECTION
+            && self.subpage.is_none()
+            && let Target::WidgetCell(index) = self.focus
+        {
+            let target = match direction {
+                Direction::Left if index % HOME_GRID_COLUMNS == 0 => {
+                    Target::Sidebar(WIDGETS_SECTION)
+                }
+                Direction::Left => Target::WidgetCell(index - 1),
+                Direction::Right if index % HOME_GRID_COLUMNS + 1 < HOME_GRID_COLUMNS => {
+                    Target::WidgetCell(index + 1)
+                }
+                Direction::Up if index >= HOME_GRID_COLUMNS => {
+                    Target::WidgetCell(index - HOME_GRID_COLUMNS)
+                }
+                Direction::Up => {
+                    if index % HOME_GRID_COLUMNS == 0 {
+                        Target::Widget(2)
+                    } else if index % HOME_GRID_COLUMNS == 1 {
+                        Target::WidgetReset
+                    } else {
+                        Target::WidgetAdd
+                    }
+                }
+                Direction::Down if index + HOME_GRID_COLUMNS < HOME_GRID_CELLS => {
+                    Target::WidgetCell(index + HOME_GRID_COLUMNS)
+                }
+                _ => self.focus.clone(),
+            };
+            self.focus(target, controls);
+            return vec![];
+        }
+        if self.overlay.is_none()
+            && self.page == Page::Settings
+            && self.section == WIDGETS_SECTION
+            && self.subpage.is_none()
+            && matches!(
+                self.focus,
+                Target::WidgetAdd | Target::WidgetReset | Target::Widget(2)
+            )
+        {
+            let target = match direction {
+                Direction::Left if self.focus == Target::WidgetAdd => Target::WidgetReset,
+                Direction::Left if self.focus == Target::WidgetReset => Target::Widget(2),
+                Direction::Left => Target::Sidebar(WIDGETS_SECTION),
+                Direction::Right if self.focus == Target::Widget(2) => Target::WidgetReset,
+                Direction::Right => Target::WidgetAdd,
+                Direction::Up => Target::SettingsMenu,
+                Direction::Down => Target::WidgetCell(0),
+            };
+            self.focus(target, controls);
+            return vec![];
+        }
+        if self.overlay.is_none()
+            && matches!(self.subpage, Some(Subpage::WidgetPosition(_)))
+            && let Target::Choice(index) = self.focus
+        {
+            let next = match direction {
+                Direction::Left if index % HOME_GRID_COLUMNS > 0 => index - 1,
+                Direction::Right if index % HOME_GRID_COLUMNS + 1 < HOME_GRID_COLUMNS => index + 1,
+                Direction::Up if index >= HOME_GRID_COLUMNS => index - HOME_GRID_COLUMNS,
+                Direction::Down if index + HOME_GRID_COLUMNS < HOME_GRID_CELLS => {
+                    index + HOME_GRID_COLUMNS
+                }
+                _ => index,
+            };
+            self.focus(Target::Choice(next), controls);
+            self.widget_position_cell = next;
+            return vec![];
+        }
+        if matches!(self.overlay, Some(Overlay::Inputs | Overlay::Settings)) {
+            let targets: Vec<_> = if matches!(self.overlay, Some(Overlay::Inputs)) {
+                self.inventory
+                    .inputs
+                    .iter()
+                    .filter(|input| self.preferences.input_visible(input))
+                    .map(|input| Target::Input(input.id.clone()))
+                    .collect()
+            } else {
+                vec![Target::LumaSettings, Target::TvSettings]
+            };
+            if let Some(index) = targets.iter().position(|target| *target == self.focus) {
+                let next = match direction {
+                    Direction::Up => index.saturating_sub(1),
+                    Direction::Down => (index + 1).min(targets.len() - 1),
+                    _ => index,
+                };
+                self.focus = targets[next].clone();
+            }
+            return vec![];
+        }
+        if matches!(self.overlay, Some(Overlay::SystemKeyboard)) {
+            // The TV keyboard owns its arrows until Done/Back dismisses it.
+            return vec![];
+        }
+        if matches!(
+            self.overlay,
+            Some(Overlay::WallpaperUpload | Overlay::TileEditor)
+        ) {
+            return vec![];
+        }
+        if let Some(id) = self.moving.clone() {
+            let mut ids = self.preferences.favorites(&self.inventory.apps);
+            let slots: Vec<_> = ids
+                .iter()
+                .enumerate()
+                .filter_map(|(index, id)| {
+                    (!self.preferences.hidden.contains(id)
+                        && self.inventory.apps.iter().any(|app| &app.id == id))
+                    .then_some(index)
+                })
+                .collect();
+            if let Some(index) = slots.iter().position(|slot| ids[*slot] == id) {
+                let next = match direction {
+                    Direction::Left => index.saturating_sub(1),
+                    Direction::Right => (index + 1).min(slots.len() - 1),
+                    _ => index,
+                };
+                if next != index {
+                    ids.swap(slots[index], slots[next]);
+                    self.preferences.favorites = Some(ids);
+                    self.dirty = true;
+                    return vec![Effect::Save];
+                }
+            }
+            return vec![];
+        }
+        if self.overlay.is_none() {
+            // Home: Up from a dock app goes to the rail card above it, nearest to the app.
+            if self.page == Page::Home
+                && matches!(direction, Direction::Up)
+                && matches!(self.focus, Target::App(_))
+                && let Some(current) = controls.iter().find(|c| c.target == self.focus)
+            {
+                let (x, top) = (current.rect.center().0, current.rect.y);
+                if let Some(card) = home_nearest(controls, x, true, |c| {
+                    matches!(c.target, Target::TmdbCard(..)) && c.rect.y + c.rect.h <= top + 1.
+                }) {
+                    self.focus(card, controls);
+                    return vec![];
+                }
+            }
+            if self.page == Page::Apps
+                && let Target::DockApp(id) = &self.focus
+            {
+                let apps = self.dock_apps();
+                if let Some(index) = apps.iter().position(|app| &app.id == id) {
+                    let target = match direction {
+                        Direction::Up => {
+                            if index < 3 {
+                                self.first_input_target()
+                            } else {
+                                Target::SettingsMenu
+                            }
+                        }
+                        Direction::Down => self
+                            .apps()
+                            .get(index.min(self.apps().len().saturating_sub(1)))
+                            .map_or_else(|| self.focus.clone(), |app| Target::App(app.id.clone())),
+                        Direction::Left => {
+                            Target::DockApp(apps[(index + apps.len() - 1) % apps.len()].id.clone())
+                        }
+                        Direction::Right => {
+                            Target::DockApp(apps[(index + 1) % apps.len()].id.clone())
+                        }
+                    };
+                    if matches!(direction, Direction::Up) {
+                        self.open(0);
+                    }
+                    self.focus(target, controls);
+                    return vec![];
+                }
+            }
+            if matches!(
+                self.focus,
+                Target::Input(_) | Target::InputsMenu | Target::SettingsMenu
+            ) {
+                let mut targets: Vec<_> = self
+                    .inventory
+                    .inputs
+                    .iter()
+                    .filter(|input| self.preferences.input_visible(input))
+                    .map(|input| Target::Input(input.id.clone()))
+                    .collect();
+                // Header order, left to right: inputs, content tabs, search, clock.
+                targets.extend((0..=MediaTab::ALL.len()).map(Target::Nav));
+                targets.push(Target::UniversalSearch);
+                targets.push(Target::SettingsMenu);
+                let index = targets
+                    .iter()
+                    .position(|target| *target == self.focus)
+                    .unwrap_or(0);
+                match direction {
+                    Direction::Left => {
+                        self.focus(targets[index.saturating_sub(1)].clone(), controls)
+                    }
+                    Direction::Right => self.focus(
+                        targets[(index + 1).min(targets.len() - 1)].clone(),
+                        controls,
+                    ),
+                    Direction::Down if self.page == Page::Home && self.dock_apps().is_empty() => {
+                        self.open(1);
+                        self.focus = self.first_content();
+                    }
+                    Direction::Down => {
+                        let target = if self.page == Page::Home
+                            && self.preferences.weather_visible()
+                            && self.preferences.weather_location.is_none()
+                        {
+                            Target::WeatherConfigure
+                        } else if let Some(card) = self.home_header_card(controls) {
+                            card
+                        } else {
+                            self.first_content()
+                        };
+                        self.focus(target, controls);
+                    }
+                    Direction::Up => {}
+                }
+                return vec![];
+            }
+            if self.managing_apps()
+                && let Target::App(id) = &self.focus
+            {
+                let apps = self.apps();
+                if let Some(index) = apps.iter().position(|app| &app.id == id) {
+                    let target = match direction {
+                        Direction::Left if index % 3 == 0 => Target::Sidebar(APPS_SECTION),
+                        Direction::Left => Target::App(apps[index - 1].id.clone()),
+                        Direction::Up if index < 3 => Target::SettingsMenu,
+                        Direction::Up => Target::App(apps[index - 3].id.clone()),
+                        Direction::Down if (index / 3 + 1) * 3 < apps.len() => {
+                            Target::App(apps[(index + 3).min(apps.len() - 1)].id.clone())
+                        }
+                        Direction::Right => {
+                            Target::App(apps[(index + 1).min(apps.len() - 1)].id.clone())
+                        }
+                        _ => return vec![],
+                    };
+                    self.focus(target, controls);
+                    return vec![];
+                }
+            }
+            if self.page == Page::Home && self.focus == Target::WeatherConfigure {
+                match direction {
+                    Direction::Down
+                        if self.focus == Target::WeatherConfigure
+                            && !self.dock_apps().is_empty() =>
+                    {
+                        self.focus(self.first_content(), controls)
+                    }
+                    Direction::Down => {
+                        self.open(1);
+                        self.focus = self.first_content();
+                    }
+                    Direction::Up => self.focus(self.first_input_target(), controls),
+                    _ => {}
+                }
+                return vec![];
+            }
+            if self.page == Page::Home
+                && let Target::App(id) = &self.focus
+            {
+                let apps = self.apps();
+                if let Some(index) = apps.iter().position(|app| &app.id == id) {
+                    match direction {
+                        Direction::Left | Direction::Right => {
+                            let next = if matches!(direction, Direction::Left) {
+                                (index + apps.len() - 1) % apps.len()
+                            } else {
+                                (index + 1) % apps.len()
+                            };
+                            let id = apps[next].id.clone();
+                            self.focus(Target::App(id), controls);
+                        }
+                        Direction::Up => self.focus(
+                            if index < 3 {
+                                self.first_input_target()
+                            } else {
+                                Target::SettingsMenu
+                            },
+                            controls,
+                        ),
+                        Direction::Down => {
+                            // Down from a dock app reaches the pills under it first. The app
+                            // drawer opens from the pills, or from the dock when no pill is below.
+                            if let Some(pill) = self.home_pill_below(controls) {
+                                self.focus(pill, controls);
+                            } else if !self.drawer_apps().is_empty() {
+                                self.open(1);
+                                self.focus = self.first_content();
+                            }
+                        }
+                    }
+                    return vec![];
+                }
+            }
+            if self.page == Page::Home
+                && let Target::TmdbCard(section, slot) = self.focus
+            {
+                let section_enum = crate::tmdb::TmdbSection::ALL.get(section).copied();
+                let cards = section_enum.map(|s| self.tmdb_cards(s)).unwrap_or_default();
+                let count = cards.len();
+                if count > 0 {
+                    match direction {
+                        Direction::Left => {
+                            let prev = if slot == 0 { count - 1 } else { slot - 1 };
+                            self.focus(Target::TmdbCard(section, prev), controls);
+                        }
+                        Direction::Right => {
+                            let next = (slot + 1) % count;
+                            self.focus(Target::TmdbCard(section, next), controls);
+                        }
+                        Direction::Up => {
+                            // The rail above, else the header tab of the content on screen.
+                            let above =
+                                controls
+                                    .iter()
+                                    .find(|c| c.target == self.focus)
+                                    .and_then(|c| {
+                                        home_nearest(controls, c.rect.center().0, true, |other| {
+                                            matches!(other.target, Target::TmdbCard(..))
+                                                && other.rect.y + other.rect.h <= c.rect.y + 1.
+                                        })
+                                    });
+                            self.focus(above.unwrap_or(Target::Nav(self.page_index())), controls);
+                        }
+                        Direction::Down => {
+                            // The rail below, else the dock app under the card.
+                            let below =
+                                controls
+                                    .iter()
+                                    .find(|c| c.target == self.focus)
+                                    .and_then(|c| {
+                                        let bottom = c.rect.y + c.rect.h;
+                                        let x = c.rect.center().0;
+                                        home_nearest(controls, x, false, |other| {
+                                            matches!(other.target, Target::TmdbCard(..))
+                                                && other.rect.y >= bottom - 1.
+                                        })
+                                        .or_else(|| {
+                                            home_nearest(controls, x, false, |other| {
+                                                matches!(other.target, Target::App(_))
+                                                    && other.rect.y >= bottom - 1.
+                                            })
+                                        })
+                                    });
+                            match below {
+                                Some(target) => self.focus(target, controls),
+                                None => {
+                                    self.open(1);
+                                    self.focus = self.first_content();
+                                }
+                            }
+                        }
+                    }
+                    return vec![];
+                }
+            }
+            let setting_rows: Option<&[Target]> = match self.subpage {
+                Some(Subpage::Market(kind)) if kind.kind() == HomeWidget::Crypto => {
+                    Some(&[Target::MarketSymbol(kind), Target::MarketCurrency])
+                }
+                Some(Subpage::Market(kind)) => Some(&[Target::MarketSymbol(kind)]),
+                Some(Subpage::Greeting) => Some(&[
+                    Target::DateToggle,
+                    Target::DateFormat,
+                    Target::GreetingName,
+                    Target::GreetingNameReset,
+                ]),
+                Some(Subpage::Weather) => Some(&[
+                    Target::WeatherLocation,
+                    Target::WeatherTemperature,
+                    Target::WeatherStyle,
+                    Target::WeatherSize,
+                ]),
+                Some(Subpage::WeatherStyle) => Some(&[
+                    Target::WeatherShowLocation,
+                    Target::WeatherShowIcon,
+                    Target::WeatherIcons,
+                    Target::Choice(0),
+                    Target::Choice(1),
+                    Target::Choice(2),
+                ]),
+                Some(Subpage::Clock) => Some(&[Target::ClockFormat, Target::ClockTimeFormat]),
+                Some(Subpage::IptvSearchSettings) => Some(&[
+                    Target::IptvServer,
+                    Target::IptvUsername,
+                    Target::IptvPassword,
+                ]),
+                _ => None,
+            };
+            if let Some(rows) = setting_rows
+                && let Some(index) = rows.iter().position(|target| *target == self.focus)
+            {
+                match direction {
+                    Direction::Left => self.close_subpage(),
+                    Direction::Up => self.focus(
+                        if index == 0 {
+                            Target::SettingsMenu
+                        } else {
+                            rows[index - 1].clone()
+                        },
+                        controls,
+                    ),
+                    Direction::Down if index + 1 < rows.len() => {
+                        self.focus(rows[index + 1].clone(), controls)
+                    }
+                    Direction::Right
+                        if matches!(
+                            self.focus,
+                            Target::ClockFormat
+                                | Target::ClockTimeFormat
+                                | Target::DateFormat
+                                | Target::GreetingName
+                                | Target::WeatherLocation
+                                | Target::WeatherTemperature
+                                | Target::WeatherStyle
+                                | Target::WeatherIcons
+                                | Target::MarketSymbol(_)
+                                | Target::MoveWidget(_)
+                        ) =>
+                    {
+                        return self.activate();
+                    }
+                    _ => {}
+                }
+                return vec![];
+            }
+            if let Target::Choice(index) = self.focus {
+                let count = match self.subpage {
+                    Some(
+                        Subpage::ClockFormat
+                        | Subpage::TimeFormat
+                        | Subpage::Temperature
+                        | Subpage::TextRendering
+                        | Subpage::AppSorting
+                        | Subpage::AppDrawerStyle,
+                    ) => 2,
+                    Some(Subpage::RecentApps) => crate::model::RecentAppsBehavior::ALL.len(),
+                    Some(Subpage::WeatherIcons) => crate::model::WeatherIconStyle::ALL.len(),
+                    Some(Subpage::InputIcons(_)) => crate::model::INPUT_ICONS.len() + 1,
+                    Some(Subpage::Language) => Language::ALL.len(),
+                    Some(Subpage::DateFormat) => crate::model::DateFormat::ALL.len(),
+                    _ => 3,
+                };
+                match direction {
+                    Direction::Left => self.close_subpage(),
+                    Direction::Up => self.focus(
+                        if index == 0 {
+                            Target::SettingsMenu
+                        } else {
+                            Target::Choice(index - 1)
+                        },
+                        controls,
+                    ),
+                    Direction::Down
+                        if index + 1 == count
+                            && matches!(self.subpage, Some(Subpage::Input(_))) =>
+                    {
+                        self.focus(Target::InputRename, controls)
+                    }
+                    Direction::Down => self.focus(Target::Choice((index + 1) % count), controls),
+                    Direction::Right => {}
+                }
+                return vec![];
+            }
+            if matches!(
+                self.focus,
+                Target::InputRename | Target::InputNameReset | Target::InputIcon
+            ) {
+                let mut rows = vec![Target::InputRename];
+                if controls.iter().any(|c| c.target == Target::InputNameReset) {
+                    rows.push(Target::InputNameReset);
+                }
+                rows.push(Target::InputIcon);
+                let index = rows
+                    .iter()
+                    .position(|target| *target == self.focus)
+                    .unwrap();
+                match direction {
+                    Direction::Left => self.close_subpage(),
+                    Direction::Up => self.focus(
+                        if index == 0 {
+                            Target::Choice(2)
+                        } else {
+                            rows[index - 1].clone()
+                        },
+                        controls,
+                    ),
+                    Direction::Down if index + 1 < rows.len() => {
+                        self.focus(rows[index + 1].clone(), controls)
+                    }
+                    Direction::Right if self.focus == Target::InputIcon => return self.activate(),
+                    _ => {}
+                }
+                return vec![];
+            }
+            if let Target::Sidebar(index) = self.focus {
+                let position = SETTINGS_ORDER
+                    .iter()
+                    .position(|section| *section == index)
+                    .unwrap_or(0);
+                match direction {
+                    Direction::Right => {
+                        let entry = if self.section == 1 {
+                            Target::UploadWallpaper
+                        } else {
+                            self.section_entry()
+                        };
+                        self.focus(entry, controls);
+                    }
+                    Direction::Up => self.focus(
+                        if position == 0 {
+                            Target::SettingsMenu
+                        } else {
+                            Target::Sidebar(SETTINGS_ORDER[position - 1])
+                        },
+                        controls,
+                    ),
+                    Direction::Down => self.focus(
+                        Target::Sidebar(SETTINGS_ORDER[(position + 1) % SECTION_COUNT]),
+                        controls,
+                    ),
+                    Direction::Left => {}
+                }
+                return vec![];
+            }
+            if (matches!(
+                self.focus,
+                Target::TileEditor
+                    | Target::Tile(_)
+                    | Target::InputMode(_)
+                    | Target::WeatherLocation
+                    | Target::WeatherTemperature
+                    | Target::WeatherStyle
+                    | Target::Widget(_)
+                    | Target::MoveWidget(_)
+            ) || (self.focus == Target::Setting(3)
+                && self.section == INPUTS_SECTION
+                && self.subpage.is_none()))
+                && matches!(direction, Direction::Left)
+            {
+                self.close_subpage();
+                return vec![];
+            }
+            if matches!(
+                self.focus,
+                Target::Setting(0 | 1 | 4 | 7 | 10 | 13 | 15)
+                    | Target::Widget(_)
+                    | Target::MoveWidget(_)
+                    | Target::InputMode(_)
+                    | Target::WeatherLocation
+                    | Target::WeatherTemperature
+                    | Target::WeatherStyle
+                    | Target::Attributions
+            ) && matches!(direction, Direction::Right)
+            {
+                return self.activate();
+            }
+            if self.subpage == Some(Subpage::AppDrawer)
+                && matches!(self.focus, Target::Setting(_))
+                && matches!(direction, Direction::Left)
+            {
+                self.close_subpage();
+                return vec![];
+            }
+            if matches!(self.focus, Target::Setting(n) if n != crate::state::ENERGY_SAVING_SETTING && n != crate::state::SCREEN_OFF_SETTING)
+                && matches!(direction, Direction::Right)
+            {
+                return vec![];
+            }
+            if let Target::InputMode(id) = &self.focus
+                && matches!(direction, Direction::Up)
+                && self
+                    .inventory
+                    .inputs
+                    .first()
+                    .is_some_and(|input| &input.id == id)
+            {
+                self.focus(Target::SettingsMenu, controls);
+                return vec![];
+            }
+            if self.focus == Target::Setting(1) && matches!(direction, Direction::Up) {
+                self.focus(Target::SettingsMenu, controls);
+                return vec![];
+            }
+            // Energy saving and the screen-off timer sit under the clock on Home.
+            if self.page == Page::Home
+                && matches!(
+                    self.focus,
+                    Target::Setting(crate::state::ENERGY_SAVING_SETTING)
+                        | Target::Setting(crate::state::SCREEN_OFF_SETTING)
+                )
+            {
+                match direction {
+                    Direction::Left
+                        if self.focus == Target::Setting(crate::state::SCREEN_OFF_SETTING) =>
+                    {
+                        self.focus(
+                            Target::Setting(crate::state::ENERGY_SAVING_SETTING),
+                            controls,
+                        );
+                    }
+                    Direction::Right
+                        if self.focus == Target::Setting(crate::state::ENERGY_SAVING_SETTING) =>
+                    {
+                        self.focus(Target::Setting(crate::state::SCREEN_OFF_SETTING), controls);
+                    }
+                    // The pills sit under the dock: Up returns to the app above them.
+                    Direction::Up => {
+                        let above =
+                            controls
+                                .iter()
+                                .find(|c| c.target == self.focus)
+                                .and_then(|c| {
+                                    home_nearest(controls, c.rect.center().0, true, |other| {
+                                        matches!(other.target, Target::App(_))
+                                            && other.rect.y + other.rect.h <= c.rect.y + 1.
+                                    })
+                                });
+                        self.focus(above.unwrap_or(Target::SettingsMenu), controls);
+                    }
+                    // Down from the pills opens the app drawer, which Down from the dock no longer does.
+                    Direction::Down => {
+                        if !self.drawer_apps().is_empty() {
+                            self.open(1);
+                            self.focus = self.first_content();
+                        }
+                    }
+                    _ => {}
+                }
+                return vec![];
+            }
+            if matches!(
+                self.focus,
+                Target::WeatherQuery | Target::WeatherSearch | Target::WeatherClear
+            ) {
+                match direction {
+                    Direction::Left => {
+                        self.close_subpage();
+                        return vec![];
+                    }
+                    Direction::Up => {
+                        self.focus(
+                            if self
+                                .preferences
+                                .weather_settings(self.active_weather)
+                                .location
+                                .is_some()
+                                && self.focus != Target::WeatherClear
+                            {
+                                Target::WeatherClear
+                            } else {
+                                Target::SettingsMenu
+                            },
+                            controls,
+                        );
+                        return vec![];
+                    }
+                    Direction::Down => {
+                        let target = if self.focus == Target::WeatherClear {
+                            Some(Target::WeatherQuery)
+                        } else if !self.weather.results.is_empty() {
+                            Some(Target::WeatherResult(0))
+                        } else if self.focus == Target::WeatherQuery {
+                            Some(Target::WeatherSearch)
+                        } else {
+                            None
+                        };
+                        if let Some(target) = target {
+                            self.focus(target, controls);
+                        }
+                        return vec![];
+                    }
+                    _ => {}
+                }
+            }
+            if let Target::WeatherResult(index) = self.focus {
+                match direction {
+                    Direction::Left => self.close_subpage(),
+                    Direction::Up => self.focus(
+                        if index == 0 {
+                            Target::WeatherQuery
+                        } else {
+                            Target::WeatherResult(index - 1)
+                        },
+                        controls,
+                    ),
+                    Direction::Down if index + 1 < self.weather.results.len() => {
+                        self.focus(Target::WeatherResult(index + 1), controls)
+                    }
+                    _ => {}
+                }
+                return vec![];
+            }
+            if self.focus == Target::Search {
+                match direction {
+                    Direction::Left => {
+                        self.focus(Target::Filter(4), controls);
+                        return vec![];
+                    }
+                    Direction::Up => {
+                        let target = self
+                            .dock_apps()
+                            .last()
+                            .map_or(Target::SettingsMenu, |app| Target::DockApp(app.id.clone()));
+                        self.focus(target, controls);
+                        return vec![];
+                    }
+                    _ => {}
+                }
+            }
+            if let Target::Filter(index) = self.focus {
+                let target = match direction {
+                    Direction::Left if index > 1 => Target::Filter(index - 1),
+                    Direction::Left => Target::InputsMenu,
+                    Direction::Right if index < 4 => Target::Filter(index + 1),
+                    Direction::Right => Target::Search,
+                    Direction::Down => self.first_content(),
+                    Direction::Up => self
+                        .dock_apps()
+                        .first()
+                        .map_or(Target::InputsMenu, |app| Target::DockApp(app.id.clone())),
+                };
+                self.focus(target, controls);
+                return vec![];
+            }
+            if self.page == Page::Apps
+                && let Target::App(id) = &self.focus
+            {
+                let apps = self.apps();
+                if let Some(index) = apps.iter().position(|app| &app.id == id) {
+                    // A preceding row may be above the visible scroll region.
+                    // Its grid index still defines the route; reveal_focus then
+                    // scrolls it into view, without letting the fixed nav steal Up.
+                    let next = match direction {
+                        Direction::Left => Some(Target::App(
+                            apps[(index + apps.len() - 1) % apps.len()].id.clone(),
+                        )),
+                        Direction::Right => {
+                            Some(Target::App(apps[(index + 1) % apps.len()].id.clone()))
+                        }
+                        Direction::Up if index < APPS_COLUMNS => {
+                            let target = self
+                                .dock_apps()
+                                .get(index.min(self.dock_apps().len().saturating_sub(1)))
+                                .map_or(
+                                    if index < 3 {
+                                        self.first_input_target()
+                                    } else {
+                                        Target::SettingsMenu
+                                    },
+                                    |app| Target::App(app.id.clone()),
+                                );
+                            // Reaching the favorites row returns to Home immediately,
+                            // preserving the selected column instead of requiring another Up.
+                            self.open(0);
+                            Some(target)
+                        }
+                        Direction::Up => Some(Target::App(apps[index - APPS_COLUMNS].id.clone())),
+                        Direction::Down
+                            if (index / APPS_COLUMNS + 1) * APPS_COLUMNS < apps.len() =>
+                        {
+                            Some(Target::App(
+                                apps[(index + APPS_COLUMNS).min(apps.len() - 1)].id.clone(),
+                            ))
+                        }
+                        _ => None,
+                    };
+                    if let Some(next) = next {
+                        self.focus(next, controls);
+                    }
+                    return vec![];
+                }
+            }
+            if let Target::Background(index) = self.focus {
+                match direction {
+                    Direction::Right if index + 1 < self.background_count() => {
+                        self.focus(Target::Background(index + 1), controls);
+                        return vec![];
+                    }
+                    Direction::Right => return vec![],
+                    Direction::Left if index % 3 != 0 => {
+                        self.focus(Target::Background(index - 1), controls);
+                        return vec![];
+                    }
+                    Direction::Up => {
+                        self.focus(
+                            if index == 2 {
+                                Target::WallpaperCycle
+                            } else if index == 1 {
+                                Target::WallpaperGradient
+                            } else if index < 3 {
+                                Target::UploadWallpaper
+                            } else {
+                                Target::Background(index - 3)
+                            },
+                            controls,
+                        );
+                        return vec![];
+                    }
+                    Direction::Down => {
+                        if (index / 3 + 1) * 3 < self.background_count() {
+                            self.focus(
+                                Target::Background((index + 3).min(self.background_count() - 1)),
+                                controls,
+                            );
+                        }
+                        return vec![];
+                    }
+                    _ => {}
+                }
+            }
+            if self.focus == Target::UploadWallpaper {
+                match direction {
+                    Direction::Down => self.focus(Target::Background(0), controls),
+                    Direction::Up => self.focus(Target::SettingsMenu, controls),
+                    Direction::Left => self.focus(Target::Sidebar(1), controls),
+                    Direction::Right => self.focus(Target::WallpaperGradient, controls),
+                }
+                return vec![];
+            }
+            if self.focus == Target::WallpaperGradient {
+                match direction {
+                    Direction::Right => self.focus(Target::WallpaperCycle, controls),
+                    Direction::Left => self.focus(Target::UploadWallpaper, controls),
+                    Direction::Up => self.focus(Target::SettingsMenu, controls),
+                    Direction::Down => self.focus(
+                        Target::Background(1.min(self.background_count().saturating_sub(1))),
+                        controls,
+                    ),
+                }
+                return vec![];
+            }
+            if self.focus == Target::WallpaperCycle {
+                match direction {
+                    Direction::Right => {}
+                    Direction::Left => self.focus(Target::WallpaperGradient, controls),
+                    Direction::Up => self.focus(Target::SettingsMenu, controls),
+                    Direction::Down => self.focus(
+                        Target::Background(2.min(self.background_count().saturating_sub(1))),
+                        controls,
+                    ),
+                }
+                return vec![];
+            }
+            if matches!(self.focus, Target::Nav(_)) && matches!(direction, Direction::Down) {
+                if self.page == Page::Settings {
+                    self.subpage = None;
+                    self.section = 0;
+                }
+                // Home: straight down from a content tab lands on the rail under it.
+                if let Some(card) = self.home_header_card(controls) {
+                    self.focus(card, controls);
+                    return vec![];
+                }
+                self.focus(self.first_content(), controls);
+                return vec![];
+            }
+            if self.page == Page::Settings
+                && matches!(direction, Direction::Left)
+                && !matches!(
+                    self.focus,
+                    Target::Nav(_)
+                        | Target::UniversalSearch
+                        | Target::Sidebar(_)
+                        | Target::TvSettings
+                )
+            {
+                if let Target::Background(index) = self.focus {
+                    if index % 3 != 0 { /* left follows gallery order */
+                    } else {
+                        self.focus(Target::Sidebar(self.section), controls);
+                        return vec![];
+                    }
+                } else {
+                    self.focus(Target::Sidebar(self.section), controls);
+                    return vec![];
+                }
+            }
+        }
+        let Some(current) = controls.iter().find(|c| c.target == self.focus) else {
+            self.focus(self.first_content(), controls);
+            return vec![];
+        };
+        let (x, y) = current.rect.center();
+        let next = controls
+            .iter()
+            .filter(|candidate| candidate.target != self.focus)
+            .filter(|candidate| {
+                self.page != Page::Home
+                    || !matches!(candidate.target, Target::App(_))
+                    || (candidate.rect.x >= HOME_STRIP_LEFT - 0.1
+                        && candidate.rect.x + candidate.rect.w <= HOME_STRIP_RIGHT + 0.1)
+            })
+            .filter_map(|candidate| {
+                // Header controls never steal an Up route from the active tab.
+                if self.overlay.is_none()
+                    && matches!(direction, Direction::Up)
+                    && candidate.rect.y < 150.
+                    && candidate.target != Target::Nav(self.page_index())
+                {
+                    return None;
+                }
+                let (cx, cy) = candidate.rect.center();
+                let (primary, cross, overlap) = match direction {
+                    Direction::Up => (
+                        y - cy,
+                        (x - cx).abs(),
+                        (current.rect.w + candidate.rect.w) / 2.,
+                    ),
+                    Direction::Down => (
+                        cy - y,
+                        (x - cx).abs(),
+                        (current.rect.w + candidate.rect.w) / 2.,
+                    ),
+                    Direction::Left => (
+                        x - cx,
+                        (y - cy).abs(),
+                        (current.rect.h + candidate.rect.h) / 2.,
+                    ),
+                    Direction::Right => (
+                        cx - x,
+                        (y - cy).abs(),
+                        (current.rect.h + candidate.rect.h) / 2.,
+                    ),
+                };
+                (primary > 1.).then_some((
+                    candidate.target.clone(),
+                    primary + cross * 2. + if cross >= overlap { 10000. } else { 0. },
+                ))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(target, _)| target);
+        if let Some(next) = next {
+            self.focus(next, controls);
+        }
+        vec![]
+    }
+
+    pub fn options(&mut self) {
+        if self.overlay.is_some() || self.moving.is_some() {
+            return;
+        }
+        if let Target::Background(index) = self.focus {
+            if let Some(id) = self.background_id(index).map(str::to_owned) {
+                self.overlay = Some(Overlay::BackgroundOptions {
+                    id,
+                    restore: self.focus.clone(),
+                });
+                self.focus = Target::UseBackground;
+                if !self.preferences.reduced_motion {
+                    self.panel_started = Some(Instant::now());
+                }
+                self.dirty = true;
+            }
+        } else if let Target::Tile(id) = &self.focus {
+            if self.preferences.custom_tile(id).is_none() {
+                return;
+            }
+            self.overlay = Some(Overlay::Options {
+                id: id.clone(),
+                restore: self.focus.clone(),
+            });
+            self.focus = Target::TileTest(id.clone());
+            self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+            self.dirty = true;
+        } else if let Target::App(id) | Target::DockApp(id) = &self.focus {
+            self.overlay = Some(Overlay::Options {
+                id: id.clone(),
+                restore: self.focus.clone(),
+            });
+            self.focus = Target::OpenApp;
+            if !self.preferences.reduced_motion {
+                self.panel_started = Some(Instant::now());
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// The first time the System section shows, read whether LG lists Luma as an input.
+    pub fn tv_input_due(&mut self) -> Option<Effect> {
+        if self.page != Page::Settings
+            || self.section != SYSTEM_SECTION
+            || self.tv_input != TvInput::Unknown
+        {
+            return None;
+        }
+        self.tv_input = TvInput::Busy;
+        self.dirty = true;
+        Some(Effect::TvInput(None))
+    }
+
+    pub fn tv_input_response(
+        &mut self,
+        request: Option<bool>,
+        result: Result<bool, String>,
+    ) -> Vec<Effect> {
+        self.dirty = true;
+        match result {
+            Ok(registered) => {
+                self.tv_input = TvInput::Known(registered);
+                vec![]
+            }
+            Err(error) => {
+                eprintln!("Luma TV input: {error}");
+                self.tv_input = TvInput::Unavailable;
+                if request.is_none() {
+                    return vec![];
+                }
+                self.notify(self.preferences.language.t("tvInputError"));
+                // The helper rolls back a failed add; read what the TV actually lists now.
+                self.tv_input = TvInput::Busy;
+                vec![Effect::TvInput(None)]
+            }
+        }
+    }
+
+    /// Shows the TV's real Energy Saving. The pill used to show only what Luma last sent, so a level
+    /// changed in LG's own menu never reached it. A read that lands while Luma is changing the
+    /// setting is ignored: that change reports its own result.
+    pub fn energy_saving_read(&mut self, result: Result<bool, String>) -> Vec<Effect> {
+        if self.energy_saving_busy {
+            return vec![];
+        }
+        match result {
+            Ok(enabled) => {
+                let mode = enabled.then(|| "max".to_owned());
+                if self.preferences.energy_saving_restore_mode == mode {
+                    return vec![];
+                }
+                self.preferences.energy_saving_restore_mode = mode;
+                self.dirty = true;
+                vec![Effect::Save]
+            }
+            Err(error) => {
+                eprintln!("MonsLuma Energy Saving read: {error}");
+                vec![]
+            }
+        }
+    }
+
+    pub fn energy_saving_response(
+        &mut self,
+        enabled: bool,
+        result: Result<String, String>,
+    ) -> Vec<Effect> {
+        self.energy_saving_busy = false;
+        match result {
+            Ok(previous) => {
+                self.preferences.energy_saving_restore_mode = enabled.then_some(previous);
+                self.dirty = true;
+                vec![Effect::Save]
+            }
+            Err(error) => {
+                eprintln!("MonsLuma Energy Saving: {error}");
+                self.notify(self.preferences.language.t("energySavingError"));
+                vec![]
+            }
+        }
+    }
+
+    pub fn uninstall_response(&mut self, id: String, result: Result<(), String>) -> Vec<Effect> {
+        if self.uninstalling.as_ref() != Some(&id) {
+            return vec![];
+        }
+        self.uninstalling = None;
+        self.dirty = true;
+        if let Err(error) = result {
+            eprintln!("Luma uninstall: {error}");
+            self.notify(self.preferences.language.t("deleteAppError"));
+            if matches!(&self.overlay, Some(Overlay::Delete { id: current, .. } | Overlay::Options { id: current, .. }) if current == &id)
+            {
+                if let Some(Overlay::Delete { restore, .. } | Overlay::Options { restore, .. }) =
+                    self.overlay.take()
+                {
+                    self.focus = restore;
+                }
+                self.panel_started = None;
+                self.pressed = None;
+                self.reconcile_focus();
+            }
+            // Even an uncertain/failed mutation may have changed TV inventory.
+            // Refresh is read-only, and also clears a stale card after late removal.
+            return vec![Effect::Refresh];
+        }
+        let old_ids: Vec<_> = self.apps().iter().map(|app| app.id.clone()).collect();
+        let index = old_ids.iter().position(|item| item == &id).unwrap_or(0);
+        let mut favorites = self.preferences.favorites(&self.inventory.apps);
+        favorites.retain(|item| item != &id);
+        self.preferences.favorites = Some(favorites);
+        self.preferences.hidden.retain(|item| item != &id);
+        self.inventory.apps.retain(|app| app.id != id);
+        if self.filter == 5 && self.hidden_count() == 0 {
+            self.filter = 0;
+        }
+        if matches!(&self.overlay, Some(Overlay::Delete { id: current, .. } | Overlay::Options { id: current, .. }) if current == &id)
+        {
+            self.overlay = None;
+            self.panel_started = None;
+            self.focus = Target::App(id.clone());
+        }
+        if self.focus == Target::App(id) {
+            self.focus = self
+                .apps()
+                .get(index.min(self.apps().len().saturating_sub(1)))
+                .map(|app| Target::App(app.id.clone()))
+                .unwrap_or_else(|| self.first_content());
+        }
+        self.reconcile_focus();
+        self.notify(self.preferences.language.t("appDeleted"));
+        vec![Effect::Save, Effect::Refresh]
+    }
+
+    pub fn hold(&mut self) {
+        if self.page == Page::Home && self.overlay.is_none() {
+            if let Target::App(id) = &self.focus
+                && self
+                    .preferences
+                    .favorites(&self.inventory.apps)
+                    .contains(id)
+            {
+                self.moving = Some(id.clone());
+                self.notice = None;
+                self.dirty = true;
+            }
+        } else {
+            self.options();
+        }
+    }
+
+    pub fn text(&mut self, text: &str) {
+        if self.text_input_active() {
+            if self.keyboard_field == TextField::Location {
+                let mut query = self.weather.query.clone();
+                query.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control())
+                        .take(120usize.saturating_sub(query.chars().count())),
+                );
+                self.weather.edit(query);
+                self.dirty = true;
+                return;
+            }
+            if matches!(
+                self.keyboard_field,
+                TextField::InputName
+                    | TextField::GreetingName
+                    | TextField::Market(_)
+                    | TextField::TmdbApiKey(_)
+                    | TextField::IptvServer
+                    | TextField::IptvUsername
+                    | TextField::IptvPassword
+                    | TextField::IptvSearch
+            ) {
+                let length = self.input_name.chars().count();
+                self.input_name.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control())
+                        .take(INPUT_NAME_LIMIT.saturating_sub(length)),
+                );
+                self.dirty = true;
+                return;
+            }
+            self.query.extend(
+                text.chars()
+                    .filter(|c| !c.is_control())
+                    .take(120usize.saturating_sub(self.query.chars().count())),
+            );
+            self.scroll = 0.;
+            self.dirty = true;
+        }
+    }
+
+    pub fn delete(&mut self) {
+        if self.text_input_active() {
+            if self.keyboard_field == TextField::Location {
+                let mut query = self.weather.query.clone();
+                query.pop();
+                self.weather.edit(query);
+            } else if matches!(
+                self.keyboard_field,
+                TextField::InputName
+                    | TextField::GreetingName
+                    | TextField::Market(_)
+                    | TextField::TmdbApiKey(_)
+                    | TextField::IptvServer
+                    | TextField::IptvUsername
+                    | TextField::IptvPassword
+                    | TextField::IptvSearch
+            ) {
+                self.input_name.pop();
+            } else {
+                self.query.pop();
+            }
+            self.dirty = true;
+        }
+    }
+
+    pub fn text_input_active(&self) -> bool {
+        matches!(
+            self.overlay,
+            Some(Overlay::Keyboard | Overlay::SystemKeyboard)
+        )
+    }
+
+    pub fn finish_text_input(&mut self) -> Vec<Effect> {
+        if self.text_input_active() {
+            self.overlay = None;
+            self.panel_started = None;
+            if let TextField::TmdbApiKey(widget) = self.keyboard_field {
+                let cell = self.preferences.widget_position(widget).cell();
+                self.overlay = Some(Overlay::WidgetOptions { cell });
+                self.focus = Target::ConfigureWidget(widget);
+            } else {
+                self.focus = self.keyboard_return();
+            }
+            self.pointer = false;
+            self.dirty = true;
+            return self.commit_text_input();
+        }
+        vec![]
+    }
+
+    fn commit_text_input(&mut self) -> Vec<Effect> {
+        match self.keyboard_field {
+            TextField::IptvSearch => {
+                let query = std::mem::take(&mut self.input_name);
+                self.search_iptv_catalog(query);
+                return vec![];
+            }
+            TextField::IptvServer | TextField::IptvUsername | TextField::IptvPassword => {
+                let value = std::mem::take(&mut self.input_name).trim().to_owned();
+                let saved = match self.keyboard_field {
+                    TextField::IptvServer => &mut self.preferences.iptv_server_url,
+                    TextField::IptvUsername => &mut self.preferences.iptv_username,
+                    TextField::IptvPassword => &mut self.preferences.iptv_password,
+                    _ => unreachable!(),
+                };
+                if *saved != value {
+                    *saved = value;
+                    self.dirty = true;
+                    return vec![Effect::Save];
+                }
+                return vec![];
+            }
+            _ => {}
+        }
+        if matches!(self.keyboard_field, TextField::TmdbApiKey(_)) {
+            let key = std::mem::take(&mut self.input_name).trim().to_owned();
+            if !key.is_empty() && self.preferences.tmdb_api_key != key {
+                self.preferences.tmdb_api_key = key;
+                self.notify(self.preferences.language.t("tmdbApiKeySaved"));
+                return vec![Effect::Save];
+            }
+            return vec![];
+        }
+        if self.keyboard_field == TextField::GreetingName {
+            let name = clean_input_name(&std::mem::take(&mut self.input_name));
+            if !name.is_empty() && self.preferences.greeting_name != name {
+                self.preferences.greeting_name = name;
+                return vec![Effect::Save];
+            }
+            return vec![];
+        }
+        if let TextField::Market(kind) = self.keyboard_field {
+            let draft = std::mem::take(&mut self.input_name);
+            if draft.trim().is_empty() {
+                return vec![];
+            }
+            if let Some(symbol) = crate::markets::normalize_symbol(kind, &draft) {
+                let config = crate::markets::settings_mut(&mut self.preferences, kind);
+                if config.symbol != symbol {
+                    config.symbol = symbol;
+                    return vec![Effect::Save];
+                }
+            } else {
+                self.notify(self.preferences.language.t("invalidMarketSymbol"));
+            }
+            return vec![];
+        }
+        self.commit_input_name()
+    }
+
+    /// Closing the keyboard by any route keeps a typed input name. An empty
+    /// field leaves the saved name unchanged; Clear name removes it explicitly.
+    fn commit_input_name(&mut self) -> Vec<Effect> {
+        let name = std::mem::take(&mut self.input_name);
+        if self.keyboard_field != TextField::InputName || clean_input_name(&name).is_empty() {
+            return vec![];
+        }
+        let Some(Subpage::Input(id)) = self.subpage.clone() else {
+            return vec![];
+        };
+        if self.preferences.set_input_name(&id, &name) {
+            vec![Effect::Save]
+        } else {
+            vec![]
+        }
+    }
+
+    /// Applies the tile list edited on a phone or computer. New tiles join
+    /// the end of the Home favorites and removed ones leave favorites and hidden apps.
+    pub fn replace_tiles(&mut self, tiles: Vec<CustomTile>) -> Vec<Effect> {
+        let removed: Vec<_> = self
+            .preferences
+            .custom_tiles
+            .iter()
+            .filter(|old| !tiles.iter().any(|tile| tile.id == old.id))
+            .map(|old| old.id.clone())
+            .collect();
+        for id in &removed {
+            self.preferences.remove_tile(id);
+        }
+        let added: Vec<_> = tiles
+            .iter()
+            .filter(|tile| self.preferences.custom_tile(&tile.id).is_none())
+            .map(|tile| tile.id.clone())
+            .collect();
+        self.preferences.custom_tiles = tiles;
+        self.preferences.sanitize();
+        self.sync_custom_tiles();
+        if let Target::Tile(id) | Target::TileRemove(id) | Target::TileTest(id) = &self.focus
+            && self.preferences.custom_tile(id).is_none()
+        {
+            if matches!(
+                &self.overlay,
+                Some(Overlay::Options {
+                    restore: Target::Tile(_),
+                    ..
+                })
+            ) {
+                self.overlay = None;
+                self.panel_started = None;
+            }
+            self.focus = Target::TileEditor;
+        }
+        if !added.is_empty() {
+            let mut favorites = self.preferences.favorites(&self.inventory.apps);
+            for id in added {
+                if self.preferences.custom_tile(&id).is_some() && !favorites.contains(&id) {
+                    favorites.push(id);
+                }
+            }
+            self.preferences.favorites = Some(favorites);
+        }
+        vec![Effect::Save]
+    }
+
+    fn send_tile(&mut self, tile: CustomTile) -> Vec<Effect> {
+        self.notify(
+            self.preferences
+                .language
+                .format("tileSending", &[("tile", &tile.title)]),
+        );
+        vec![Effect::FireWebhook(tile)]
+    }
+
+    pub fn delete_surrounding_text(&mut self, offset: i32, length: i32) {
+        if !self.text_input_active() || length <= 0 {
+            return;
+        }
+        // SDL-webOS forwards the native text model's UTF-8 byte offsets,
+        // relative to the insertion cursor (at the end of our query).
+        let mut query = self.editing_text().to_owned();
+        let mut start =
+            (query.len() as i64 + i64::from(offset)).clamp(0, query.len() as i64) as usize;
+        let mut end = start.saturating_add(length as usize).min(query.len());
+        while !query.is_char_boundary(start) {
+            start -= 1;
+        }
+        while !query.is_char_boundary(end) {
+            end += 1;
+        }
+        query.replace_range(start..end, "");
+        if self.keyboard_field == TextField::Location {
+            self.weather.edit(query);
+        } else if matches!(
+            self.keyboard_field,
+            TextField::InputName
+                | TextField::GreetingName
+                | TextField::Market(_)
+                | TextField::TmdbApiKey(_)
+                | TextField::IptvServer
+                | TextField::IptvUsername
+                | TextField::IptvPassword
+        ) {
+            self.input_name = query;
+        } else {
+            self.query = query;
+            self.scroll = 0.;
+        }
+        self.dirty = true;
+    }
+
+    pub fn editing_text(&self) -> &str {
+        match self.keyboard_field {
+            TextField::Location => &self.weather.query,
+            TextField::InputName => &self.input_name,
+            TextField::GreetingName => &self.input_name,
+            TextField::Market(_) => &self.input_name,
+            TextField::TmdbApiKey(_) => &self.input_name,
+            TextField::IptvSearch
+            | TextField::IptvServer
+            | TextField::IptvUsername
+            | TextField::IptvPassword => &self.input_name,
+            TextField::Apps => &self.query,
+        }
+    }
+    pub fn open_keyboard(&mut self, field: TextField) {
+        self.keyboard_field = field;
+        if matches!(
+            field,
+            TextField::InputName
+                | TextField::GreetingName
+                | TextField::Market(_)
+                | TextField::TmdbApiKey(_)
+                | TextField::IptvServer
+                | TextField::IptvUsername
+                | TextField::IptvPassword
+                | TextField::IptvSearch
+        ) {
+            // The TV keyboard starts empty, so a new name replaces the old one.
+            self.input_name.clear();
+        }
+        if USE_SYSTEM_KEYBOARD
+            && cfg!(all(
+                feature = "webos",
+                target_os = "linux",
+                target_arch = "arm"
+            ))
+        {
+            self.overlay = Some(Overlay::SystemKeyboard);
+            self.focus = match field {
+                TextField::Location => Target::WeatherQuery,
+                TextField::InputName => Target::InputRename,
+                TextField::GreetingName => Target::GreetingName,
+                TextField::Market(kind) => Target::MarketSymbol(kind),
+                TextField::TmdbApiKey(widget) => Target::TmdbApiKey(widget),
+                TextField::Apps => Target::Search,
+                TextField::IptvSearch => Target::UniversalSearch,
+                TextField::IptvServer => Target::IptvServer,
+                TextField::IptvUsername => Target::IptvUsername,
+                TextField::IptvPassword => Target::IptvPassword,
+            };
+            self.panel_started = None;
+            self.dirty = true;
+            return;
+        }
+        self.overlay = Some(Overlay::Keyboard);
+        self.focus = Target::Key(0);
+        if !self.preferences.reduced_motion {
+            self.panel_started = Some(Instant::now());
+        }
+        self.dirty = true;
+    }
+    /// Replaces a system keyboard that never became active with the in-app keyboard,
+    /// keeping the field it was opened for.
+    pub fn open_custom_keyboard(&mut self) {
+        if !matches!(self.overlay, Some(Overlay::SystemKeyboard)) {
+            return;
+        }
+        self.overlay = Some(Overlay::Keyboard);
+        self.focus = Target::Key(0);
+        self.panel_started = if self.preferences.reduced_motion {
+            None
+        } else {
+            Some(Instant::now())
+        };
+        self.dirty = true;
+    }
+
+    fn open_location(&mut self) {
+        self.weather.edit(String::new());
+        self.subpage = Some(Subpage::WeatherLocation);
+        self.focus = Target::WeatherQuery;
+        self.scroll = 0.;
+        if !self.preferences.reduced_motion {
+            self.panel_started = Some(Instant::now());
+        }
+        self.dirty = true;
+    }
+    fn keyboard_return(&self) -> Target {
+        match self.keyboard_field {
+            TextField::Location => Target::WeatherSearch,
+            TextField::InputName => Target::InputRename,
+            TextField::GreetingName => Target::GreetingName,
+            TextField::Market(kind) => Target::MarketSymbol(kind),
+            TextField::TmdbApiKey(widget) => Target::TmdbApiKey(widget),
+            TextField::Apps => Target::Search,
+            TextField::IptvSearch => Target::UniversalSearch,
+            TextField::IptvServer => Target::IptvServer,
+            TextField::IptvUsername => Target::IptvUsername,
+            TextField::IptvPassword => Target::IptvPassword,
+        }
+    }
+
+    pub fn activate(&mut self) -> Vec<Effect> {
+        if self.recents_open() {
+            use crate::recents::Command;
+            return match self.focus.clone() {
+                Target::Recent(id) => self.recent_request(Command::Launch(id)),
+                Target::RecentRetry => self.recent_request(Command::List),
+                Target::RecentClear => self.recent_clear_all(),
+                _ => vec![],
+            };
+        }
+        if self.moving.take().is_some() {
+            // Order was saved at every move. A fresh OK release finishes the
+            // mode and keeps the selected favorite, rather than launching it.
+            self.dirty = true;
+            return vec![];
+        }
+        self.dirty = true;
+        if !self.managing_apps()
+            && let Target::App(id) | Target::DockApp(id) = &self.focus
+            && let Some(tile) = self.preferences.custom_tile(id).cloned()
+        {
+            return self.send_tile(tile);
+        }
+        match self.focus.clone() {
+            Target::Nav(index) => match MediaTab::ALL.get(index) {
+                Some(media) => self.open_media(*media),
+                None => self.open(2),
+            },
+            Target::InputsMenu => {
+                self.overlay = Some(Overlay::Inputs);
+                self.focus = self
+                    .inventory
+                    .inputs
+                    .iter()
+                    .find(|input| self.preferences.input_visible(input))
+                    .map_or(Target::InputsMenu, |input| Target::Input(input.id.clone()));
+            }
+            Target::SettingsMenu => {
+                self.overlay = Some(Overlay::Settings);
+                self.focus = Target::LumaSettings;
+            }
+            Target::LumaSettings => {
+                self.open(2);
+                self.section = 0;
+                self.focus = Target::Sidebar(0);
+            }
+            Target::Retry => return vec![Effect::Reload],
+            Target::DismissNotice => self.notice = None,
+            Target::CloseDialog => return self.back(),
+            Target::UploadWallpaper => {
+                self.wallpaper_upload = None;
+                self.overlay = Some(Overlay::WallpaperUpload);
+                self.focus = Target::CloseDialog;
+                self.pressed = None;
+            }
+            Target::TileEditor => {
+                self.tile_editor = None;
+                self.overlay = Some(Overlay::TileEditor);
+                self.focus = Target::CloseDialog;
+                self.pressed = None;
+            }
+            Target::TvSettings => {
+                if matches!(self.overlay, Some(Overlay::Settings)) {
+                    self.back();
+                }
+                return vec![Effect::Launch("com.palm.app.settings".into())];
+            }
+            Target::App(_) if self.managing_apps() && !self.launching => self.options(),
+            Target::App(id) | Target::DockApp(id) | Target::Input(id) if !self.launching => {
+                if matches!(self.overlay, Some(Overlay::Inputs)) {
+                    self.back();
+                }
+                return vec![Effect::Launch(id)];
+            }
+            Target::OpenApp if !self.launching => {
+                if let Some(Overlay::Options { id, .. }) = &self.overlay
+                    && self.inventory.apps.iter().any(|app| &app.id == id)
+                {
+                    let id = id.clone();
+                    self.back();
+                    if let Some(tile) = self.preferences.custom_tile(&id).cloned() {
+                        return self.send_tile(tile);
+                    }
+                    return vec![Effect::Launch(id)];
+                }
+            }
+            Target::Filter(index) => {
+                self.filter = if self.filter == index { 0 } else { index };
+                self.scroll = 0.;
+            }
+            Target::Search => {
+                self.open_keyboard(TextField::Apps);
+            }
+            Target::UniversalSearch => {
+                self.iptv_search.open = true;
+                self.iptv_search.recents = false;
+                self.input_name = self.iptv_search.query.clone();
+                self.open_keyboard(TextField::IptvSearch);
+            }
+            Target::IptvSearchClose => {
+                self.iptv_search.open = false;
+                self.focus = Target::UniversalSearch;
+                self.dirty = true;
+            }
+            Target::IptvProfile => {
+                self.iptv_search.open = false;
+                self.open(2);
+                self.section = SYSTEM_SECTION;
+                self.subpage = Some(Subpage::IptvSearchSettings);
+                self.focus = Target::IptvServer;
+                self.scroll = 0.;
+                self.panel_started = None;
+            }
+            Target::IptvServer => self.open_keyboard(TextField::IptvServer),
+            Target::IptvUsername => self.open_keyboard(TextField::IptvUsername),
+            Target::IptvPassword => self.open_keyboard(TextField::IptvPassword),
+            Target::TmdbCard(section, slot) => {
+                let Some(section) = crate::tmdb::TmdbSection::ALL.get(section).copied() else {
+                    return vec![];
+                };
+                let Some(card) = self.tmdb_cards(section).into_iter().nth(slot) else {
+                    return vec![];
+                };
+                match card.media_type {
+                    TmdbCardMediaType::Movie => {
+                        // Movies open a detail banner with the synopsis; its play button searches IPTV.
+                        // Back returns to this card, as it does from a series.
+                        self.tmdb_detail_item = None;
+                        self.tmdb_detail_card = Some((section.index(), slot));
+                        self.favorite_return = None;
+                        self.tmdb_movie_card = Some(card);
+                        self.focus = Target::TmdbMoviePlay;
+                        self.dirty = true;
+                    }
+                    TmdbCardMediaType::Series | TmdbCardMediaType::Anime => {
+                        // Series/Anime: open detail view to select season/episode
+                        self.tmdb_detail_item = None;
+                        self.tmdb_detail_card = Some((section.index(), slot));
+                        self.favorite_return = None;
+                        self.focus = Target::TmdbDetail {
+                            section: section.index(),
+                            slot,
+                        };
+                        self.dirty = true;
+                        // Fetch seasons in background
+                        self.fetch_tmdb_seasons(card.tmdb_id);
+                    }
+                }
+            }
+            Target::TmdbMoviePlay => {
+                let Some(card) = self.tmdb_movie_card.take() else {
+                    return vec![];
+                };
+                // Play searches the IPTV catalogue for the title and launches the match, as before.
+                self.iptv_search.focus_first = true;
+                self.search_iptv_catalog(card.title);
+                self.focus = Target::UniversalSearch;
+                self.dirty = true;
+            }
+            Target::FavoriteCard(kind, slot) => {
+                let origin = Target::FavoriteCard(kind, slot);
+                let Some(kind) = FAVORITE_KINDS.get(kind).copied() else {
+                    return vec![];
+                };
+                let Some(card) = self.favorite_cards(kind).into_iter().nth(slot) else {
+                    return vec![];
+                };
+                // The detail opens over the overlay's place: its Back returns to this card.
+                let restore = match self.overlay.take() {
+                    Some(Overlay::TmdbFavorites { restore }) => Some(restore),
+                    _ => None,
+                };
+                self.favorite_return = restore.map(|restore| (restore, origin));
+                self.open_favorite(card);
+            }
+            Target::TmdbDetail {
+                section: _,
+                slot: _,
+            } => {
+                // Enter detail view - focus first season
+                if !self.tmdb_detail_seasons.is_empty() {
+                    self.focus = Target::TmdbSeason(0);
+                    self.dirty = true;
+                }
+            }
+            Target::TmdbSeason(season_idx) => {
+                // Select season - fetch episodes
+                if let Some(season) = self.tmdb_detail_seasons.get(season_idx).cloned() {
+                    self.tmdb_detail_season = Some(season_idx);
+                    self.fetch_tmdb_episodes(season.season_number);
+                    self.focus = Target::TmdbEpisode(0);
+                    self.dirty = true;
+                }
+            }
+            Target::TmdbEpisode(episode_idx) => {
+                // Select episode - resolve its id in the IPTV account and open it in LG-IPTV
+                if let Some(episode) = self.tmdb_detail_episodes.get(episode_idx).cloned()
+                    && let Some(card) = self.detail_card()
+                {
+                    self.request_iptv_episode(crate::iptv_search::EpisodeRequest {
+                        series_title: card.title,
+                        series_id: None,
+                        season: episode.season_number,
+                        episode: episode.episode_number,
+                        after: false,
+                    });
+                    self.dirty = true;
+                }
+            }
+            Target::IptvNext(index) if self.iptv_search.recents => {
+                return self.activate_iptv_next(index);
+            }
+            Target::IptvResult(index) => {
+                if self.iptv_search.recents {
+                    return self.activate_iptv_recent(index);
+                }
+                let Some(item) = self.iptv_search.results.get(index).cloned() else {
+                    return vec![];
+                };
+                if item.kind == crate::iptv_search::IptvKind::Movie {
+                    self.remember_iptv(crate::iptv_search::IptvRecent {
+                        title: item.title.clone(),
+                        id: item.id.clone(),
+                        extension: item.extension.clone(),
+                        episode: None,
+                        icon: None,
+                    });
+                }
+                // The LG-IPTV app's own deep links: play_movie resolves the stream from its saved
+                // profile and starts playback; play_series opens the series page.
+                let params = match item.kind {
+                    crate::iptv_search::IptvKind::Movie => {
+                        let mut params = serde_json::json!({
+                            "action": "play_movie",
+                            "movie_id": item.id,
+                            "title": item.title,
+                        });
+                        if let Some(extension) = item.extension {
+                            params["ext"] = serde_json::Value::String(extension);
+                        }
+                        params
+                    }
+                    crate::iptv_search::IptvKind::Series => serde_json::json!({
+                        "action": "play_series",
+                        "series_id": item.id,
+                        "title": item.title,
+                    }),
+                };
+                self.iptv_search.open = false;
+                self.dirty = true;
+                return vec![
+                    Effect::Save,
+                    Effect::LaunchWithParams {
+                        id: "com.sharktie.iptv".into(),
+                        params,
+                    },
+                ];
+            }
+            Target::TmdbApiKey(widget) => self.open_keyboard(TextField::TmdbApiKey(widget)),
+            Target::MarketSymbol(kind) => self.open_keyboard(TextField::Market(kind)),
+            Target::MarketCurrency => {
+                let kind = if let Some(Subpage::Market(kind)) = self.subpage {
+                    kind
+                } else {
+                    HomeWidget::Crypto
+                };
+                let currencies = crate::markets::CURRENCIES;
+                let current = currencies
+                    .iter()
+                    .position(|currency| {
+                        *currency == crate::markets::settings(&self.preferences, kind).currency
+                    })
+                    .unwrap_or(0);
+                crate::markets::settings_mut(&mut self.preferences, kind).currency =
+                    currencies[(current + 1) % currencies.len()].into();
+                return vec![Effect::Save];
+            }
+            Target::WeatherConfigure => {
+                self.active_weather = HomeWidget::Weather;
+                self.open(2);
+                self.section = WIDGETS_SECTION;
+                self.open_location();
+                self.open_keyboard(TextField::Location);
+            }
+            Target::WeatherLocation => self.open_location(),
+            Target::WeatherTemperature => {
+                self.subpage = Some(Subpage::Temperature);
+                self.focus = Target::Choice(usize::from(
+                    self.preferences.weather_settings(self.active_weather).unit == Unit::Fahrenheit,
+                ));
+                if !self.preferences.reduced_motion {
+                    self.panel_started = Some(Instant::now());
+                }
+            }
+            Target::WeatherSize => {
+                if let Some(Overlay::WidgetOptions { cell }) = self.overlay
+                    && let Some(widget) =
+                        WidgetPosition::from_cell(cell).and_then(|p| self.preferences.widget_at(p))
+                {
+                    self.active_weather = widget;
+                }
+                self.preferences
+                    .toggle_weather_widget_size(self.active_weather);
+                if matches!(self.overlay, Some(Overlay::WidgetOptions { .. })) {
+                    // A non-anchor cell may disappear on shrink, and expanding
+                    // at an edge may relocate Weather. Keep its popup attached.
+                    self.overlay = Some(Overlay::WidgetOptions {
+                        cell: self.preferences.widget_position(self.active_weather).cell(),
+                    });
+                }
+                return vec![Effect::Save];
+            }
+            Target::WeatherStyle => {
+                self.subpage = Some(Subpage::WeatherStyle);
+                self.focus = Target::Choice(
+                    self.preferences
+                        .weather_settings(self.active_weather)
+                        .style
+                        .index(),
+                );
+                self.scroll = 0.;
+                if !self.preferences.reduced_motion {
+                    self.panel_started = Some(Instant::now());
+                }
+            }
+            Target::WeatherShowLocation => {
+                self.preferences
+                    .edit_weather(self.active_weather, |config| {
+                        config.show_location = !config.show_location;
+                    });
+                return vec![Effect::Save];
+            }
+            Target::WeatherShowIcon => {
+                self.preferences
+                    .edit_weather(self.active_weather, |config| {
+                        config.show_icon = !config.show_icon;
+                    });
+                return vec![Effect::Save];
+            }
+            Target::WeatherIcons => {
+                self.subpage = Some(Subpage::WeatherIcons);
+                self.focus = Target::Choice(
+                    self.preferences
+                        .weather_settings(self.active_weather)
+                        .icons
+                        .index(),
+                );
+                self.scroll = 0.;
+                self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+            }
+            Target::Attributions => {
+                self.subpage = Some(Subpage::Attributions);
+                self.focus = Target::AttributionText;
+                self.scroll = 0.;
+                self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+            }
+            Target::AttributionText => {}
+            Target::WeatherQuery => self.open_keyboard(TextField::Location),
+            Target::DateToggle => {
+                self.preferences.show_date = !self.preferences.show_date;
+                return vec![Effect::Save];
+            }
+            Target::DateFormat => {
+                self.subpage = Some(Subpage::DateFormat);
+                self.focus = Target::Choice(self.preferences.date_format.index());
+                self.scroll = 0.;
+                if !self.preferences.reduced_motion {
+                    self.panel_started = Some(Instant::now());
+                }
+            }
+            Target::ClockFormat | Target::ClockTimeFormat => {
+                let format = self.focus == Target::ClockFormat;
+                self.subpage = Some(if format {
+                    Subpage::ClockFormat
+                } else {
+                    Subpage::TimeFormat
+                });
+                self.focus = Target::Choice(usize::from(if format {
+                    self.preferences.hour_24
+                } else {
+                    self.preferences.show_seconds
+                }));
+                self.scroll = 0.;
+                if !self.preferences.reduced_motion {
+                    self.panel_started = Some(Instant::now());
+                }
+            }
+            Target::InputIcon => {
+                if let Some(Subpage::Input(id)) = self.subpage.clone() {
+                    let selected = self
+                        .preferences
+                        .input_icon(&id)
+                        .and_then(|saved| {
+                            crate::model::INPUT_ICONS
+                                .iter()
+                                .position(|(icon, _)| *icon == saved)
+                        })
+                        .map_or(0, |index| index + 1);
+                    self.subpage = Some(Subpage::InputIcons(id));
+                    self.focus = Target::Choice(selected);
+                    self.scroll = 0.;
+                    if !self.preferences.reduced_motion {
+                        self.panel_started = Some(Instant::now());
+                    }
+                }
+            }
+            Target::InputRename => self.open_keyboard(TextField::InputName),
+            Target::GreetingName => self.open_keyboard(TextField::GreetingName),
+            Target::GreetingNameReset => {
+                self.focus = Target::GreetingName;
+                if !self.preferences.greeting_name.is_empty() {
+                    self.preferences.greeting_name.clear();
+                    return vec![Effect::Save];
+                }
+            }
+            Target::WidgetCell(cell) if cell < HOME_GRID_CELLS => {
+                if let Some(widget) = WidgetPosition::from_cell(cell)
+                    .and_then(|position| self.preferences.widget_at(position))
+                {
+                    self.overlay = Some(Overlay::WidgetOptions { cell });
+                    self.focus = Target::ConfigureWidget(widget);
+                } else {
+                    self.open_widget_catalog(cell);
+                }
+                self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+            }
+            Target::WidgetAdd => {
+                self.open_widget_catalog(0);
+            }
+            Target::WidgetReset => {
+                if self.preferences.reset_widgets() {
+                    return vec![Effect::Save];
+                }
+            }
+            Target::AddWidget(widget) => {
+                if self.preferences.has_widget(widget) {
+                    return vec![];
+                }
+                if let Some(Overlay::WidgetCatalog { cell, .. }) = self.overlay.take() {
+                    self.preferences.prepare_widget(widget);
+                    self.subpage = Some(Subpage::WidgetPosition(widget));
+                    let cell = WidgetPosition::from_cell(cell)
+                        .filter(|position| self.preferences.can_place_widget(widget, *position))
+                        .or_else(|| {
+                            (0..HOME_GRID_CELLS)
+                                .filter_map(WidgetPosition::from_cell)
+                                .find(|position| {
+                                    self.preferences.can_place_widget(widget, *position)
+                                })
+                        })
+                        .map_or(cell, WidgetPosition::cell);
+                    self.focus = Target::Choice(cell);
+                    self.widget_position_cell = cell;
+                    self.panel_started = None;
+                    self.scroll = 0.;
+                }
+            }
+            Target::RemoveWidget(widget) => {
+                if let Some(Overlay::WidgetOptions { cell }) = self.overlay.take() {
+                    self.preferences.set_widget_present(widget, false);
+                    if widget.kind() == HomeWidget::Weather {
+                        self.widget_weather_mut(widget).invalidate_forecast();
+                    }
+                    self.focus = Target::WidgetCell(cell);
+                    self.panel_started = None;
+                    return vec![Effect::Save];
+                }
+            }
+            Target::ConfigureWidget(widget) => {
+                if widget.kind().is_tmdb_widget() {
+                    self.open_keyboard(TextField::TmdbApiKey(widget));
+                    return vec![];
+                }
+                if self.page != Page::Settings {
+                    self.open(2);
+                }
+                self.section = WIDGETS_SECTION;
+                self.overlay = None;
+                if widget.kind() == HomeWidget::Weather {
+                    self.active_weather = widget;
+                }
+                self.subpage = Some(match widget.kind() {
+                    HomeWidget::Greeting => Subpage::Greeting,
+                    HomeWidget::Weather => Subpage::Weather,
+                    HomeWidget::Crypto | HomeWidget::Stocks => Subpage::Market(widget),
+                    _ => unreachable!(),
+                });
+                self.focus = match widget.kind() {
+                    HomeWidget::Greeting => Target::DateToggle,
+                    HomeWidget::Weather => Target::WeatherLocation,
+                    HomeWidget::Crypto | HomeWidget::Stocks => Target::MarketSymbol(widget),
+                    _ => unreachable!(),
+                };
+                self.scroll = 0.;
+                self.panel_started = None;
+            }
+            Target::Widget(index) => {
+                self.active_weather = HomeWidget::Weather;
+                let (subpage, focus) = match index {
+                    0 => (Subpage::Greeting, Target::DateToggle),
+                    1 => (Subpage::Weather, Target::WeatherLocation),
+                    2 => (Subpage::Shortcuts, Target::TileEditor),
+                    _ => return vec![],
+                };
+                self.section = WIDGETS_SECTION;
+                self.subpage = Some(subpage);
+                self.focus = focus;
+                self.scroll = 0.;
+                if !self.preferences.reduced_motion {
+                    self.panel_started = Some(Instant::now());
+                }
+            }
+            Target::MoveWidget(widget) => {
+                self.overlay = None;
+                let position = self.preferences.widget_position(widget);
+                self.subpage = Some(Subpage::WidgetPosition(widget));
+                self.focus = Target::Choice(position.cell());
+                self.widget_position_cell = position.cell();
+                self.scroll = 0.;
+                self.panel_started = None;
+            }
+            Target::InstallUpdate => {
+                if !self.update_busy()
+                    && let Some(version) = &self.available_update
+                {
+                    let version = version.clone();
+                    if crate::update::requires_home_chooser_confirmation(
+                        &self.installed_version,
+                        &version,
+                    ) {
+                        self.overlay = Some(Overlay::UpdateConfirmation { version });
+                        self.focus = Target::CloseDialog;
+                        self.pressed = None;
+                        self.panel_started = None;
+                        return vec![];
+                    }
+                    self.update = crate::update::InstallStatus::Downloading(0);
+                    return vec![Effect::UpdateDownload(version)];
+                }
+            }
+            Target::ConfirmUpdate => {
+                if !self.update_busy()
+                    && let Some(Overlay::UpdateConfirmation { version }) = &self.overlay
+                    && self.available_update.as_ref() == Some(version)
+                {
+                    let version = version.clone();
+                    self.overlay = None;
+                    self.focus = Target::InstallUpdate;
+                    self.pressed = None;
+                    self.update = crate::update::InstallStatus::Downloading(0);
+                    return vec![Effect::UpdateDownload(version)];
+                }
+            }
+            Target::CheckUpdates => {
+                if !self.update_busy() {
+                    self.update = crate::update::InstallStatus::Idle;
+                    self.update_status = crate::update::Status::Checking;
+                    self.update_check_requested = true;
+                    self.dirty = true;
+                }
+            }
+            Target::Tile(_) => self.options(),
+            Target::TileTest(id) => {
+                if matches!(&self.overlay, Some(Overlay::Options { id: current, restore: Target::Tile(_), .. }) if current == &id)
+                    && let Some(tile) = self.preferences.custom_tile(&id).cloned()
+                {
+                    return self.send_tile(tile);
+                }
+            }
+            Target::TileRemove(id) => {
+                if matches!(&self.overlay, Some(Overlay::Options { id: current, restore: Target::Tile(_), .. }) if current == &id)
+                    && let Some(tile) = self.preferences.remove_tile(&id)
+                {
+                    self.overlay = None;
+                    self.notify(
+                        self.preferences
+                            .language
+                            .format("tileRemoved", &[("tile", &tile.title)]),
+                    );
+                    self.subpage = Some(Subpage::Shortcuts);
+                    self.panel_started = None;
+                    self.scroll = 0.;
+                    self.sync_custom_tiles();
+                    self.focus = Target::TileEditor;
+                    return vec![Effect::Save];
+                }
+            }
+            Target::InputNameReset => {
+                if let Some(Subpage::Input(id)) = &self.subpage
+                    && self.preferences.input_names.remove(id).is_some()
+                {
+                    self.focus = Target::InputRename;
+                    return vec![Effect::Save];
+                }
+            }
+            Target::WeatherSearch => {
+                return self
+                    .weather
+                    .search(self.preferences.language)
+                    .map(|command| vec![Effect::Weather(command)])
+                    .unwrap_or_default();
+            }
+            Target::WeatherClear => {
+                self.preferences
+                    .edit_weather(self.active_weather, |config| config.location = None);
+                self.widget_weather_mut(self.active_weather)
+                    .remove_location();
+                self.weather.cancel_search();
+                self.focus = Target::WeatherSearch;
+                return vec![
+                    Effect::Save,
+                    Effect::Weather(match self.active_weather {
+                        HomeWidget::ExtraWeather(index) => {
+                            weather::Command::ClearWidgetCache(index)
+                        }
+                        _ => weather::Command::ClearCache,
+                    }),
+                ];
+            }
+            Target::WeatherResult(index) => {
+                if let Some(place) = self.weather.results.get(index).cloned() {
+                    self.preferences
+                        .edit_weather(self.active_weather, |config| config.location = Some(place));
+                    self.widget_weather_mut(self.active_weather)
+                        .invalidate_forecast();
+                    self.weather.cancel_search();
+                    self.focus = Target::WeatherSearch;
+                    return vec![Effect::Save];
+                }
+            }
+            Target::Sidebar(index) => {
+                self.section = index;
+                self.scroll = 0.;
+                self.subpage = None;
+                self.focus = self.section_entry();
+            }
+            Target::Setting(index) => {
+                match index {
+                    14 => {
+                        self.preferences.show_drawer_app_names =
+                            !self.preferences.show_drawer_app_names
+                    }
+                    SMOOTH_DRAWER_FADE_SETTING => {
+                        self.preferences.smooth_drawer_fade = !self.preferences.smooth_drawer_fade
+                    }
+                    13 => {
+                        self.subpage = Some(Subpage::AppDrawer);
+                        self.focus = Target::Setting(15);
+                        self.scroll = 0.;
+                        self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+                        return vec![];
+                    }
+                    15 => {
+                        self.subpage = Some(Subpage::AppDrawerStyle);
+                        self.focus = Target::Choice(usize::from(
+                            self.preferences.app_drawer_style
+                                == crate::model::AppDrawerStyle::Minimal,
+                        ));
+                        self.scroll = 0.;
+                        self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+                        return vec![];
+                    }
+                    10 => {
+                        self.subpage = Some(Subpage::AppSorting);
+                        self.focus = Target::Choice(usize::from(
+                            self.preferences.app_sorting == crate::model::AppSorting::Usage,
+                        ));
+                        self.scroll = 0.;
+                        if !self.preferences.reduced_motion {
+                            self.panel_started = Some(Instant::now());
+                        }
+                        return vec![];
+                    }
+                    1 => {
+                        self.subpage = Some(Subpage::Clock);
+                        self.scroll = 0.;
+                        if !self.preferences.reduced_motion {
+                            self.panel_started = Some(Instant::now());
+                        }
+                        self.focus = Target::ClockFormat;
+                        return vec![];
+                    }
+                    2 => self.preferences.reduced_motion = !self.preferences.reduced_motion,
+                    11 => self.preferences.ui_sounds = !self.preferences.ui_sounds,
+                    12 => {
+                        self.subpage = Some(Subpage::RecentApps);
+                        self.focus = Target::Choice(
+                            crate::model::RecentAppsBehavior::ALL
+                                .iter()
+                                .position(|mode| *mode == self.preferences.recent_apps_behavior)
+                                .unwrap_or(1),
+                        );
+                        self.scroll = 0.;
+                        self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+                        return vec![];
+                    }
+                    21 => {
+                        self.subpage = Some(Subpage::IptvSearchSettings);
+                        self.focus = Target::IptvServer;
+                        self.scroll = 0.;
+                        self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+                        return vec![];
+                    }
+                    4 => {
+                        self.subpage = Some(Subpage::Language);
+                        self.focus = Target::Choice(self.preferences.language.index());
+                        if !self.preferences.reduced_motion {
+                            self.panel_started = Some(Instant::now());
+                        }
+                        return vec![];
+                    }
+                    5 => return vec![Effect::Quit],
+                    TV_INPUT_ROW => {
+                        let enable = match self.tv_input {
+                            TvInput::Busy => return vec![],
+                            TvInput::Known(registered) => !registered,
+                            TvInput::Unknown | TvInput::Unavailable => true,
+                        };
+                        self.tv_input = TvInput::Busy;
+                        self.dirty = true;
+                        return vec![Effect::TvInput(Some(enable))];
+                    }
+                    SCREEN_OFF_SETTING => {
+                        if self.screen_off_busy {
+                            return vec![];
+                        }
+                        // Off, then each Soneca step, then Off again. Only a running timer is a step.
+                        let current = if self.screen_off_remaining().is_some() {
+                            self.screen_off_timer
+                                .as_ref()
+                                .map_or(0, |timer| timer.minutes)
+                        } else {
+                            0
+                        };
+                        let next = SCREEN_OFF_CHOICES
+                            .into_iter()
+                            .find(|minutes| *minutes > current)
+                            .unwrap_or(0);
+                        self.screen_off_busy = true;
+                        self.dirty = true;
+                        return vec![Effect::ScreenOffTimer(Some(next))];
+                    }
+                    ENERGY_SAVING_SETTING => {
+                        if self.energy_saving_busy {
+                            return vec![];
+                        }
+                        let enabled = self.preferences.energy_saving_restore_mode.is_none();
+                        self.energy_saving_busy = true;
+                        self.dirty = true;
+                        return vec![Effect::EnergySaving {
+                            enabled,
+                            restore_mode: self.preferences.energy_saving_restore_mode.clone(),
+                        }];
+                    }
+                    9 => {
+                        self.reset_icon_cache = true;
+                        return vec![];
+                    }
+                    7 => {
+                        self.subpage = Some(Subpage::TextRendering);
+                        self.focus = Target::Choice(self.preferences.text_rendering.index());
+                        self.scroll = 0.;
+                        if !self.preferences.reduced_motion {
+                            self.panel_started = Some(Instant::now());
+                        }
+                        return vec![];
+                    }
+                    _ => return vec![Effect::Reload],
+                }
+                return vec![Effect::Save];
+            }
+            Target::Background(_) => {
+                self.options();
+            }
+            Target::WallpaperCycle => {
+                self.preferences.wallpaper_cycle = !self.preferences.wallpaper_cycle;
+                self.preferences.wallpaper_changed = unix_now();
+                return vec![Effect::Save];
+            }
+            Target::WallpaperGradient => {
+                // On, then subtle (for uploaded photos), then off.
+                let preferences = &mut self.preferences;
+                match (
+                    preferences.wallpaper_gradient,
+                    preferences.subtle_photo_gradient,
+                ) {
+                    (true, false) => {
+                        preferences.subtle_photo_gradient = true;
+                        return vec![Effect::Save, Effect::PrepareSubtleWallpapers];
+                    }
+                    (true, true) => preferences.wallpaper_gradient = false,
+                    (false, _) => {
+                        preferences.wallpaper_gradient = true;
+                        preferences.subtle_photo_gradient = false;
+                    }
+                }
+                return vec![Effect::Save];
+            }
+            Target::UseBackground => {
+                let Some(Overlay::BackgroundOptions { id, .. }) = self.overlay.clone() else {
+                    return vec![];
+                };
+                if self.deleting_wallpaper.as_deref() == Some(&id) {
+                    return vec![];
+                }
+                if !self.background_ids().any(|known| known == id) {
+                    return self.back();
+                }
+                if !self.preferences.reduced_motion && self.preferences.background != id {
+                    self.previous_background =
+                        Some((self.preferences.background.clone(), Instant::now()));
+                    self.background_fade = BACKGROUND_FADE;
+                }
+                self.preferences.background = id;
+                self.preferences.wallpaper_changed = unix_now();
+                self.back();
+                return vec![Effect::Save];
+            }
+            Target::DeleteBackground => {
+                if let Some(Overlay::BackgroundOptions { id, restore }) = self.overlay.clone()
+                    && self.can_delete_background(&id)
+                    && self.deleting_wallpaper.is_none()
+                {
+                    self.overlay = Some(Overlay::BackgroundDelete { id, restore });
+                    self.focus = Target::CancelDelete;
+                    self.pointer = false;
+                    self.pressed = None;
+                    self.panel_started = None;
+                }
+            }
+            Target::InputMode(id) => {
+                let mode = self
+                    .preferences
+                    .input_modes
+                    .get(&id)
+                    .copied()
+                    .unwrap_or_default();
+                self.subpage = Some(Subpage::Input(id));
+                if !self.preferences.reduced_motion {
+                    self.panel_started = Some(Instant::now());
+                }
+                self.focus = Target::Choice(match mode {
+                    InputMode::On => 0,
+                    InputMode::Off => 1,
+                    InputMode::Auto => 2,
+                });
+            }
+            Target::Choice(index) => {
+                match self.subpage.clone() {
+                    Some(Subpage::WidgetPosition(widget)) => {
+                        let Some(position) = WidgetPosition::from_cell(index) else {
+                            return vec![];
+                        };
+                        if !self.preferences.can_place_widget(widget, position) {
+                            return vec![];
+                        }
+                        let added = !self.preferences.has_widget(widget);
+                        let changed = self.preferences.place_widget(widget, position);
+                        self.preferences.set_widget_present(widget, true);
+                        if added && widget.kind() == HomeWidget::Weather {
+                            self.widget_weather_mut(widget).invalidate_forecast();
+                        }
+                        self.close_subpage();
+                        return if changed || added {
+                            vec![Effect::Save]
+                        } else {
+                            vec![]
+                        };
+                    }
+                    Some(Subpage::WeatherStyle) => {
+                        self.preferences.set_weather_widget_style(
+                            self.active_weather,
+                            crate::model::WeatherStyle::ALL
+                                [index.min(crate::model::WeatherStyle::ALL.len() - 1)],
+                        );
+                    }
+                    Some(Subpage::WeatherIcons) => {
+                        let Some(style) = crate::model::WeatherIconStyle::ALL.get(index) else {
+                            return vec![];
+                        };
+                        self.preferences
+                            .edit_weather(self.active_weather, |config| config.icons = *style);
+                    }
+                    Some(Subpage::AppDrawerStyle) => {
+                        self.preferences.app_drawer_style =
+                            crate::model::AppDrawerStyle::ALL[index.min(1)];
+                    }
+                    Some(Subpage::AppSorting) => {
+                        self.preferences.app_sorting = crate::model::AppSorting::ALL[index.min(1)];
+                    }
+                    Some(Subpage::RecentApps) => {
+                        self.preferences.recent_apps_behavior =
+                            crate::model::RecentAppsBehavior::ALL[index.min(2)];
+                    }
+                    Some(Subpage::ClockFormat) => self.preferences.hour_24 = index == 1,
+                    Some(Subpage::TimeFormat) => self.preferences.show_seconds = index == 1,
+                    Some(Subpage::DateFormat) => {
+                        self.preferences.date_format = crate::model::DateFormat::ALL[index.min(3)];
+                    }
+                    Some(Subpage::InputIcons(id)) => {
+                        let icon = if index == 0 {
+                            ""
+                        } else if let Some((icon, _)) = crate::model::INPUT_ICONS.get(index - 1) {
+                            *icon
+                        } else {
+                            return vec![];
+                        };
+                        let changed = self.preferences.set_input_icon(&id, icon);
+                        self.close_subpage();
+                        return if changed { vec![Effect::Save] } else { vec![] };
+                    }
+                    Some(Subpage::Input(id)) => {
+                        self.preferences.input_modes.insert(
+                            id,
+                            [InputMode::On, InputMode::Off, InputMode::Auto][index.min(2)],
+                        );
+                    }
+                    Some(Subpage::Temperature) => {
+                        self.preferences
+                            .edit_weather(self.active_weather, |config| {
+                                config.unit = if index == 1 {
+                                    Unit::Fahrenheit
+                                } else {
+                                    Unit::Celsius
+                                }
+                            });
+                    }
+                    Some(Subpage::Language) => {
+                        self.preferences.language =
+                            Language::ALL[index.min(Language::ALL.len() - 1)];
+                        self.weather.cancel_search();
+                    }
+                    Some(Subpage::TextRendering) => {
+                        let mode = TextRendering::ALL[index.min(TextRendering::ALL.len() - 1)];
+                        if mode != self.preferences.text_rendering {
+                            self.preferences.text_rendering = mode;
+                            self.notify(self.preferences.language.t("textRenderingRestart"));
+                        }
+                    }
+                    Some(
+                        Subpage::WeatherLocation
+                        | Subpage::Market(_)
+                        | Subpage::Greeting
+                        | Subpage::Clock
+                        | Subpage::AppDrawer
+                        | Subpage::Weather
+                        | Subpage::Shortcuts
+                        | Subpage::Attributions,
+                    ) => {
+                        return vec![];
+                    }
+                    Some(Subpage::IptvSearchSettings) => return vec![],
+                    None => return vec![],
+                }
+                self.close_subpage();
+                return vec![Effect::Save];
+            }
+            Target::MoveApp => {
+                if let Some(Overlay::Options { id, .. }) = &self.overlay
+                    && self.managing_apps()
+                    && self.favorite_apps().iter().any(|app| &app.id == id)
+                {
+                    let id = id.clone();
+                    self.open(0);
+                    self.focus = Target::App(id.clone());
+                    if let Some(index) = self.dock_apps().iter().position(|app| app.id == id) {
+                        self.scroll_favorites(index as f32 * HOME_TILE_PITCH);
+                    }
+                    self.moving = Some(id);
+                    self.notice = None;
+                    self.pointer = false;
+                    self.pressed = None;
+                }
+                return vec![];
+            }
+            Target::Option(index) => {
+                if index == 2 {
+                    if let Some(Overlay::Options { id, restore }) = &self.overlay
+                        && crate::platform::can_uninstall(id)
+                        && self.uninstalling.is_none()
+                        && self.inventory.apps.iter().any(|app| &app.id == id)
+                    {
+                        self.overlay = Some(Overlay::Delete {
+                            id: id.clone(),
+                            restore: restore.clone(),
+                        });
+                        self.focus = Target::CancelDelete;
+                        self.pointer = false;
+                        self.pressed = None;
+                        self.panel_started = None;
+                    }
+                    return vec![];
+                }
+                let Some(Overlay::Options { id, restore }) = self.overlay.take() else {
+                    return vec![];
+                };
+                self.panel_started = None;
+                let old_ids: Vec<_> = self.apps().iter().map(|a| a.id.clone()).collect();
+                let old_index = old_ids.iter().position(|item| item == &id).unwrap_or(0);
+                let mut favorites = self.preferences.favorites(&self.inventory.apps);
+                let title = self
+                    .inventory
+                    .apps
+                    .iter()
+                    .find(|app| app.id == id)
+                    .map_or(id.clone(), |app| app.title.clone());
+                if index == 0 {
+                    if favorites.contains(&id) {
+                        favorites.retain(|item| item != &id);
+                        self.notify(
+                            self.preferences
+                                .language
+                                .format("favoriteRemoved", &[("app", &title)]),
+                        );
+                    } else {
+                        favorites.push(id.clone());
+                        self.notify(
+                            self.preferences
+                                .language
+                                .format("favoriteAdded", &[("app", &title)]),
+                        );
+                    }
+                    self.preferences.hidden.retain(|item| item != &id);
+                    self.preferences.favorites = Some(favorites);
+                } else if index == 1 {
+                    if self.preferences.hidden.contains(&id) {
+                        self.preferences.hidden.retain(|item| item != &id);
+                        self.notify(
+                            self.preferences
+                                .language
+                                .format("appRestored", &[("app", &title)]),
+                        );
+                    } else {
+                        self.preferences.hidden.push(id.clone());
+                        self.notify(
+                            self.preferences
+                                .language
+                                .format("appHidden", &[("app", &title)]),
+                        );
+                    }
+                }
+                if self.filter == 5 && self.hidden_count() == 0 {
+                    self.filter = 0;
+                }
+                self.focus = restore;
+                self.pointer = false;
+                if let Target::App(id) = &self.focus {
+                    let apps = self.apps();
+                    if !apps.iter().any(|app| &app.id == id) {
+                        self.focus = apps
+                            .get(old_index.min(apps.len().saturating_sub(1)))
+                            .map(|app| Target::App(app.id.clone()))
+                            .unwrap_or_else(|| self.first_content());
+                    }
+                }
+                self.reconcile_focus();
+                return if index < 2 {
+                    vec![Effect::Save]
+                } else {
+                    vec![]
+                };
+            }
+            Target::CancelDelete => return self.back(),
+            Target::ConfirmDelete => {
+                if let Some(Overlay::BackgroundDelete { id, .. }) = self.overlay.clone() {
+                    if self.can_delete_background(&id) && self.deleting_wallpaper.is_none() {
+                        if crate::wallpapers::valid_id(&id) {
+                            self.deleting_wallpaper = Some(id.clone());
+                            self.focus = Target::CancelDelete;
+                            return vec![Effect::DeleteWallpaper(id)];
+                        }
+                        // Packaged assets remain intact; persist removal from the gallery.
+                        self.finish_background_delete(&id);
+                        return vec![Effect::Save];
+                    }
+                    return vec![];
+                }
+                if let Some(Overlay::Delete { id, .. }) = &self.overlay
+                    && self.uninstalling.is_none()
+                    && crate::platform::can_uninstall(id)
+                    && self.inventory.apps.iter().any(|app| &app.id == id)
+                {
+                    self.uninstalling = Some(id.clone());
+                    self.focus = Target::CancelDelete;
+                    return vec![Effect::Uninstall(id.clone())];
+                }
+            }
+            Target::Key(index) => match KEYS[index] {
+                "Space" => self.text(" "),
+                "Delete" => self.delete(),
+                "Clear" => match self.keyboard_field {
+                    TextField::Location => self.weather.edit(String::new()),
+                    TextField::InputName => self.input_name.clear(),
+                    TextField::GreetingName => self.input_name.clear(),
+                    TextField::Market(_) => self.input_name.clear(),
+                    TextField::TmdbApiKey(_) => self.input_name.clear(),
+                    TextField::IptvSearch
+                    | TextField::IptvServer
+                    | TextField::IptvUsername
+                    | TextField::IptvPassword => self.input_name.clear(),
+                    TextField::Apps => self.query.clear(),
+                },
+                "Done" => return self.finish_text_input(),
+                key => self.text(key),
+            },
+            _ => {}
+        }
+        vec![]
+    }
+
+    pub fn back(&mut self) -> Vec<Effect> {
+        self.pointer = false;
+        self.dirty = true;
+        if self.moving.take().is_some() {
+            return vec![];
+        }
+        if self.text_input_active() {
+            return self.finish_text_input();
+        }
+        if self.iptv_search.open {
+            self.iptv_search.open = false;
+            self.focus = Target::UniversalSearch;
+            self.dirty = true;
+            return vec![];
+        }
+        if let Some(overlay) = self.overlay.take() {
+            self.panel_started = None;
+            if matches!(overlay, Overlay::UpdateConfirmation { .. }) {
+                self.focus = Target::InstallUpdate;
+                self.pressed = None;
+                self.reconcile_focus();
+                return vec![];
+            }
+            if let Overlay::WidgetCatalog { restore, .. } = overlay {
+                self.focus = restore;
+                self.pressed = None;
+                return vec![];
+            }
+            if let Overlay::WidgetOptions { cell } = overlay {
+                self.focus = Target::WidgetCell(cell);
+                self.pressed = None;
+                return vec![];
+            }
+            if matches!(overlay, Overlay::Inputs | Overlay::Settings) {
+                self.focus = if matches!(overlay, Overlay::Inputs) {
+                    Target::InputsMenu
+                } else {
+                    Target::SettingsMenu
+                };
+                self.pressed = None;
+                return vec![];
+            }
+            if let Overlay::BackgroundDelete { id, restore } = overlay {
+                self.overlay = Some(Overlay::BackgroundOptions { id, restore });
+                self.focus = Target::DeleteBackground;
+                self.pressed = None;
+                return vec![];
+            }
+            if let Overlay::BackgroundOptions { id, .. } = overlay {
+                self.focus = self.background_target(&id);
+                self.pressed = None;
+                return vec![];
+            }
+            if matches!(overlay, Overlay::WallpaperUpload) {
+                self.wallpaper_upload = None;
+                self.focus = Target::UploadWallpaper;
+                self.pressed = None;
+                return vec![];
+            }
+            if matches!(overlay, Overlay::TileEditor) {
+                self.tile_editor = None;
+                self.focus = Target::TileEditor;
+                self.pressed = None;
+                return vec![];
+            }
+            if let Overlay::Delete { id, restore } = overlay {
+                self.overlay = Some(Overlay::Options { id, restore });
+                self.focus = Target::Option(2);
+                self.pressed = None;
+                return vec![];
+            }
+            if matches!(overlay, Overlay::Recents { .. }) {
+                self.recents.closing_focus = Some(self.focus.clone());
+                self.recents.updated = Instant::now();
+                self.pressed = None;
+                if self.preferences.reduced_motion {
+                    self.recents.visibility = 0.;
+                    self.recents.closing_focus = None;
+                }
+            }
+            if let Overlay::Options { restore, .. }
+            | Overlay::Recents { restore }
+            | Overlay::TmdbFavorites { restore } = overlay
+            {
+                self.focus = restore;
+                self.recents.pending = None;
+                self.reconcile_focus();
+                return vec![];
+            }
+            self.focus = self.keyboard_return();
+            return self.commit_text_input();
+        }
+        if matches!(self.focus, Target::TmdbMoviePlay) {
+            // Back leaves the movie banner for the Home card that opened it.
+            self.tmdb_movie_card = None;
+            return self.leave_tmdb_detail();
+        }
+        // One level at a time: an episode goes back to its season, a season to the series page, and
+        // the series page leaves the detail, to the favourites or the Home card it came from.
+        match self.focus {
+            Target::TmdbEpisode(_) => {
+                self.focus = Target::TmdbSeason(self.tmdb_detail_season.unwrap_or(0));
+                self.pressed = None;
+                return vec![];
+            }
+            Target::TmdbSeason(_) => {
+                self.tmdb_detail_season = None;
+                self.focus = self.tmdb_detail_card.map_or(
+                    Target::TmdbDetail {
+                        section: usize::MAX,
+                        slot: 0,
+                    },
+                    |(section, slot)| Target::TmdbDetail { section, slot },
+                );
+                self.pressed = None;
+                return vec![];
+            }
+            Target::TmdbDetail { .. } => {
+                self.tmdb_detail_item = None;
+                return self.leave_tmdb_detail();
+            }
+            _ => {}
+        }
+        if self.page == Page::Settings && matches!(self.focus, Target::Sidebar(_)) {
+            self.open(0);
+            return vec![];
+        }
+        if self.page == Page::Settings && self.subpage.is_some() {
+            self.close_subpage();
+            return vec![];
+        }
+        if self.page == Page::Settings && !matches!(self.focus, Target::Nav(_)) {
+            self.focus = Target::Sidebar(self.section);
+            self.scroll = 0.;
+            return vec![];
+        }
+        if self.page != Page::Home {
+            self.open(0);
+            self.focus = self.first_content();
+        }
+        vec![]
+    }
+}

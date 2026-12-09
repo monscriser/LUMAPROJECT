@@ -1,0 +1,5 @@
+# Preserve preferred editable third-party artwork as opaque source assets.
+assets/weather/kuankuan/source/*.ai binary
+# Shell and TV scripts run on webOS and Linux with sh; CRLF breaks them (the TV boot hook failed).
+*.sh text eol=lf
+tv/*.js text eol=lf

@@ -1,0 +1,195 @@
+// Capture documentation from the actual native desktop renderer, not a browser.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const root = path.resolve(import.meta.dirname, '..');
+const docs = path.join(root, 'docs');
+const scratch = path.join(root, '.build');
+await fs.mkdir(docs, { recursive: true });
+await fs.mkdir(scratch, { recursive: true });
+
+function run(command, args) {
+  const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', timeout: 120000 });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${command} exited with status ${result.status}`);
+}
+
+// Force the desktop feature set even after a previous all-features lint/build.
+run('cargo', ['build', '--locked', '--package', 'monsluma', '--no-default-features']);
+const binary = path.resolve(root, process.env.CARGO_TARGET_DIR ?? 'target', 'debug/monsluma');
+const temporary = await fs.mkdtemp(path.join(scratch, 'documentation-'));
+const preferences = path.join(temporary, 'preferences.json');
+const configuration = {
+  language: 'en',
+  background: 'midnight',
+  hour_24: false,
+  show_home_names: false,
+  show_weather: true,
+  weather_location: {
+    name: 'Vienna',
+    region: 'Vienna',
+    country: 'Austria',
+    latitude: 48.2085,
+    longitude: 16.3721,
+  },
+  hidden: [],
+  input_modes: {},
+  reduced_motion: false,
+};
+const sortingPreviews = process.argv.includes('--sorting');
+const widgetPreviews = process.argv.includes('--widgets');
+const weatherPreviews = process.argv.includes('--weather-styles');
+const weatherIconPreviews = process.argv.includes('--weather-icons');
+const weatherConfiguration = (name) => ({
+  ...configuration,
+  reduced_motion: true,
+  weather_icons: 'kuankuan',
+  weather_position: { column: 4, row: 0 },
+  weather_show_icon:
+    !name.includes('no-icons') && !name.includes('none-picker') && name !== 'weather-style-no-icon',
+  weather_show_location: name !== 'weather-style-private' && name !== 'weather-icon-picker',
+  weather_style: name.includes('one-line')
+    ? 'one_line'
+    : name === 'weather-style-compact'
+      ? 'compact'
+      : 'standard',
+  ...(name === 'weather-setup' ? { weather_location: null } : {}),
+  ...(name === 'weather-style-one-line-below-greeting'
+    ? { weather_position: { column: 0, row: 1 } }
+    : {}),
+});
+const widgetsPage = 'settings,down,down,down,down,right';
+const weatherPage = `${widgetsPage},down,right,right,right,right,enter,enter`;
+const captures = weatherIconPreviews
+  ? [
+      ['weather-icon-picker', `${weatherPage},down,down,enter,up,enter`],
+      ['weather-style-private', `${weatherPage},down,down,enter`],
+      ['weather-style-city', `${weatherPage},down,down,enter`],
+      ['weather-style-one-line', 'home'],
+      ['weather-style-one-line-below-greeting', 'home'],
+      ['weather-style-one-line-picker', `${weatherPage},down,down,enter`],
+      ['weather-style-no-icons', `${weatherPage},down,down,enter`],
+      ['weather-icon-none-picker', `${weatherPage},down,down,enter,up,up`],
+      ['weather-style-standard', 'home'],
+      ['weather-style-compact', 'home'],
+      ['weather-style-no-icon', 'home'],
+      ['weather-style-picker', `${weatherPage},down,down,enter`],
+      ['weather-setup', 'home,up,down'],
+      [
+        'attributions',
+        'settings,down,down,down,down,down,right,down,down,down,down,down,down,enter',
+      ],
+    ]
+  : widgetPreviews
+    ? [
+        ['home-layout-grid', 'home'],
+        ['home-layout-moved', 'home'],
+        ['home-layout-settings', widgetsPage],
+        ['home-widget-actions', `${widgetsPage},down,enter`],
+        ['home-widget-add', `${widgetsPage},enter`],
+        ['home-widget-shortcuts', `${widgetsPage},left,left,enter`],
+        ['input-settings', 'settings,down,down,right'],
+      ]
+    : weatherPreviews
+      ? [
+          ['weather-style-standard', 'home'],
+          ['weather-style-no-icon', 'home'],
+          ['weather-style-compact', 'home'],
+          ['weather-style-one-line', 'home'],
+          [
+            'weather-style-picker',
+            `${widgetsPage},down,right,right,right,right,enter,enter,down,down,enter`,
+          ],
+        ]
+      : sortingPreviews
+        ? [
+            ['app-sorting-general', 'settings,right,down,down'],
+            ['app-sorting-picker', 'settings,right,down,down,enter'],
+            ['app-sorting-az', 'apps,down'],
+            ['app-sorting-usage', 'apps,down'],
+            ['disc-input', 'home'],
+          ]
+        : [
+            ['home', 'home'],
+            ['weather-setup', 'home,up,down'],
+            ['apps', 'apps,down'],
+            ['settings', 'settings'],
+            ['update-card', 'settings,down,down,down,down,down,right'],
+            ['inputs', 'home,up'],
+            ['clock-menu', 'home,up,right,right,enter'],
+            ['manage-apps', 'settings,down,enter'],
+            ['app-actions', 'settings,down,enter,enter'],
+          ];
+try {
+  for (const [name, script] of captures) {
+    const only = process.argv.find((argument) => argument.startsWith('--only='))?.slice(7);
+    if (only && name !== only) continue;
+    // Independent state makes screenshots stable regardless of capture order.
+    await fs.writeFile(
+      preferences,
+      JSON.stringify(
+        weatherIconPreviews
+          ? weatherConfiguration(name)
+          : widgetPreviews
+            ? {
+                ...configuration,
+                reduced_motion: true,
+                show_greeting: name !== 'home-widget-add',
+                greeting_position:
+                  name === 'home-layout-moved' ? { column: 1, row: 3 } : { column: 0, row: 0 },
+                weather_position:
+                  name === 'home-layout-moved' ? { column: 0, row: 1 } : { column: 4, row: 0 },
+              }
+            : weatherPreviews
+              ? weatherConfiguration(name)
+              : sortingPreviews
+                ? {
+                    ...configuration,
+                    app_sorting: name === 'app-sorting-az' ? 'alphabetical' : 'usage',
+                    app_launch_counts: {
+                      'org.jellyfin.webos': 42,
+                      'cdp-30': 24,
+                      'spotify-beehive': 18,
+                    },
+                    ...(name === 'disc-input'
+                      ? { input_icons: { 'com.webos.app.hdmi1': 'disk' } }
+                      : {}),
+                  }
+                : name === 'weather-setup'
+                  ? { ...configuration, weather_location: null }
+                  : configuration,
+      ),
+    );
+    await fs.writeFile(
+      path.join(temporary, 'preferences.weather.json'),
+      JSON.stringify({
+        key: '48.2085,16.3721',
+        updated_at: Math.floor(Date.now() / 1000),
+        reading: { temperature: 14.2, code: 2, is_day: true },
+      }),
+    );
+    run(binary, [
+      '--assets',
+      path.join(scratch, 'assets'),
+      '--preferences',
+      preferences,
+      '--weather-test-server',
+      'http://127.0.0.1:1',
+      '--time',
+      '2026-10-22T20:41:00+02:00',
+      '--script',
+      script,
+      ...(name === 'update-card' ? ['--test-update-version', '99.0.0'] : []),
+      '--frames',
+      '90',
+      '--capture-scale',
+      '1',
+      '--screenshot',
+      path.join(docs, `${name}.png`),
+    ]);
+    console.log(`Native screenshot: docs/${name}.png (1920×1080)`);
+  }
+} finally {
+  await fs.rm(temporary, { recursive: true, force: true });
+}

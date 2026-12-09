@@ -1,0 +1,2982 @@
+mod app_artwork;
+// Used by the TV build's Home lifecycle; the host build compiles it for its tests.
+#[cfg(all(feature = "webos", target_os = "linux"))]
+#[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
+#[path = "app-subscription.rs"]
+mod app_subscription;
+mod branding;
+mod companion;
+mod damage;
+mod diagnostics;
+mod egl_damage;
+mod feedback;
+mod font;
+mod font_metrics;
+mod gamepad;
+mod glass_backdrop;
+#[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+mod helper_lifecycle;
+mod i18n;
+#[path = "input-refresh.rs"]
+mod input_refresh;
+mod iptv_search;
+mod iptv_store;
+#[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
+mod luna;
+mod markets;
+mod model;
+mod platform;
+mod preload;
+mod raster;
+mod recents;
+mod renderer;
+#[path = "scroll-preview.rs"]
+mod scroll_preview;
+mod sdl_events;
+mod state;
+mod storage;
+mod text_rendering;
+#[path = "tile-editor.rs"]
+mod tile_editor;
+mod tmdb;
+mod tmdb_images;
+mod update;
+mod vector;
+mod view;
+mod wallpaper_cycle;
+mod wallpapers;
+mod weather;
+#[path = "weather-service.rs"]
+mod weather_service;
+mod webhook;
+#[cfg(all(feature = "webos", any(target_os = "linux", test)))]
+#[path = "webos-compat.rs"]
+mod webos_compat;
+
+#[cfg(test)]
+mod tests;
+
+use feedback::{Cue, Route};
+use platform::{Platform, Request, Response};
+use raster::Size;
+use sdl2::{
+    event::{Event, WindowEvent},
+    keyboard::Keycode,
+    mouse::MouseButton,
+    video::GLProfile,
+};
+use state::{Direction, Effect, Overlay, State, Target};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use time::OffsetDateTime;
+
+#[derive(Default)]
+struct Options {
+    market_test_server: Option<String>,
+    webos_home: bool,
+    /// SAM preload launches must stay in the background until an ordinary Home launch.
+    preload: Option<String>,
+    assets: Option<PathBuf>,
+    preferences: Option<PathBuf>,
+    screenshot: Option<PathBuf>,
+    dump: Option<PathBuf>,
+    frames: Option<u64>,
+    script: VecDeque<String>,
+    fullscreen: bool,
+    time: Option<OffsetDateTime>,
+    resolution: Option<Size>,
+    capture_size: Option<Size>,
+    diagnostics: Option<PathBuf>,
+    profile_frames: Option<usize>,
+    weather_test_server: Option<String>,
+    test_extra_apps: usize,
+    test_update_version: Option<String>,
+}
+
+impl Options {
+    fn apply_launch_metadata(&mut self, metadata: &serde_json::Value) {
+        // Luma's staged Home passes nid; LG's executable-based Home passes appId.
+        self.webos_home = ["nid", "appId"].iter().any(|key| {
+            metadata
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(platform::is_home_id)
+        }) || platform::runs_as_lg_home();
+        self.preload = self
+            .webos_home
+            .then(|| metadata.get("preload").and_then(serde_json::Value::as_str))
+            .flatten()
+            .filter(|mode| !mode.is_empty())
+            .map(str::to_owned);
+    }
+
+    fn start_hidden(&self) -> bool {
+        self.webos_home && self.preload.is_some()
+    }
+
+    fn parse() -> Result<Self, String> {
+        let mut result = Self::default();
+        let mut args = std::env::args().skip(1).peekable();
+        // SAM/jailer puts native launch metadata (e.g. @system_native_app and
+        // nid) in argv[1]. It is not a Luma CLI option. Keep the original argv
+        // intact for SDL/libhelpers, which also read the process launch data.
+        if cfg!(feature = "webos")
+            && args.peek().is_some_and(|argument| {
+                serde_json::from_str::<serde_json::Value>(argument)
+                    .is_ok_and(|value| value.is_object())
+            })
+        {
+            if let Some(argument) = args.next() {
+                let metadata: serde_json::Value =
+                    serde_json::from_str(&argument).map_err(|error| error.to_string())?;
+                result.apply_launch_metadata(&metadata);
+            }
+            eprintln!("Luma webOS launch parameters accepted");
+        }
+        while let Some(arg) = args.next() {
+            if arg == "--help" {
+                println!(
+                    "Luma native\n\n  --assets PATH       Generated artwork directory\n  --preferences PATH  Isolated preferences file\n  --fullscreen        Fullscreen desktop preview\n  --resolution SIZE   Request 1080p, 4k, or WIDTHxHEIGHT; verify actual drawable\n  --frames N          Exit after N event-loop frames\n  --profile-frames N  Force N presentations (20+) and report pacing after warmup\n  --script ACTIONS    Comma-separated home/apps/settings/up/down/left/right/enter/back/menu/hold/type:TEXT/click:X:Y/wait\n  --time RFC3339      Fix the preview's clock and date\n  --screenshot PATH   Save an offscreen PNG\n  --capture-scale N   Capture at 1x/1080p (default) or 2x/4k\n  --diagnostics PATH  Save actual drawable, GPU, font-cache and timing information\n  --dump-state PATH   Save final UI state as JSON\n\nCompile with --features webos for the TV backend. Desktop builds never call TV services."
+                );
+                println!(
+                    "\n  --test-extra-apps N  Explicit scroll preview with up to 300 non-launchable extra cards; separate preferences"
+                );
+                println!(
+                    "  --test-update-version VERSION  Preview an available update without HTTP; also LUMA_TEST_UPDATE_VERSION"
+                );
+                println!(
+                    "\n  Hold Back / Escape for 600 ms from any page to open Recent apps.\n  --script recents,await-recents  Open the desktop recent-app preview."
+                );
+                std::process::exit(0);
+            }
+            if arg == "--fullscreen" {
+                result.fullscreen = true;
+                continue;
+            }
+            let value = args
+                .next()
+                .ok_or_else(|| format!("Missing value for {arg}"))?;
+            match arg.as_str() {
+                "--assets" => result.assets = Some(value.into()),
+                "--preferences" => result.preferences = Some(value.into()),
+                "--screenshot" => result.screenshot = Some(value.into()),
+                "--dump-state" => result.dump = Some(value.into()),
+                "--resolution" => result.resolution = Some(value.parse()?),
+                "--capture-scale" => {
+                    result.capture_size = Some(match value.as_str() {
+                        "1" => Size::HD,
+                        "2" => Size::UHD,
+                        _ => return Err("--capture-scale must be 1 or 2".into()),
+                    })
+                }
+                "--diagnostics" => result.diagnostics = Some(value.into()),
+                "--weather-test-server" => result.weather_test_server = Some(value),
+                "--market-test-server" => result.market_test_server = Some(value),
+                "--test-update-version" => result.test_update_version = Some(value),
+                "--test-extra-apps" => {
+                    result.test_extra_apps = value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|count| *count <= 300)
+                        .ok_or("--test-extra-apps must be between 0 and 300")?;
+                }
+                "--profile-frames" => {
+                    result.profile_frames = Some(
+                        value
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|n| (20..=1000000).contains(n))
+                            .ok_or("--profile-frames must be between 20 and 1000000")?,
+                    )
+                }
+                "--time" => {
+                    result.time = Some(
+                        OffsetDateTime::parse(
+                            &value,
+                            &time::format_description::well_known::Rfc3339,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    )
+                }
+                "--frames" => {
+                    result.frames = Some(
+                        value
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or("--frames must be positive")?,
+                    )
+                }
+                "--script" => result.script = value.split(',').map(str::to_owned).collect(),
+                _ => return Err(format!("Unknown option: {arg}")),
+            }
+        }
+        if result.test_update_version.is_none() {
+            result.test_update_version = std::env::var("LUMA_TEST_UPDATE_VERSION").ok();
+        }
+        if let Some(version) = &result.test_update_version {
+            update::validate_preview(version, env!("CARGO_PKG_VERSION"))?;
+        }
+        if result.screenshot.is_some() && result.frames.is_none() && result.profile_frames.is_none()
+        {
+            result.frames = Some(90);
+        }
+        Ok(result)
+    }
+}
+
+struct Press {
+    target: Target,
+    start: Instant,
+    held: bool,
+    pointer: bool,
+    pointer_gap: Option<Instant>,
+}
+
+impl Press {
+    const POINTER_GAP_GRACE: Duration = Duration::from_millis(150);
+
+    fn gap_expired(&self, now: Instant) -> bool {
+        self.pointer_gap
+            .is_some_and(|start| now.duration_since(start) >= Self::POINTER_GAP_GRACE)
+    }
+
+    /// Keep short cursor gaps, but never revive a cancelled drag on re-entry.
+    fn pointer_motion(&mut self, hovered: Option<&Target>, now: Instant) -> bool {
+        if !self.pointer {
+            return true;
+        }
+        if self.gap_expired(now) {
+            return false;
+        }
+        match hovered {
+            Some(target) if target == &self.target => self.pointer_gap = None,
+            Some(_) => return false,
+            None => {
+                self.pointer_gap.get_or_insert(now);
+            }
+        }
+        true
+    }
+
+    fn hold_ready(&self, now: Instant) -> bool {
+        !self.held
+            && self.pointer_gap.is_none()
+            && now.duration_since(self.start) >= self.hold_after()
+    }
+
+    fn release(press: &mut Option<Self>, pointer: bool) -> Option<Self> {
+        if press.as_ref().is_some_and(|p| p.pointer == pointer) {
+            press.take()
+        } else {
+            None
+        }
+    }
+
+    /// Remote OK stays at 600 ms. Magic Remote wheel clicks often last longer
+    /// than that, so pointer uses a higher bar before reorder/options steal the
+    /// click (right-click still opens options immediately).
+    fn hold_after(&self) -> Duration {
+        if self.pointer {
+            Duration::from_millis(1100)
+        } else {
+            Duration::from_millis(600)
+        }
+    }
+}
+
+const SCRIPT_POINTER: u32 = u32::MAX - 1;
+// SDL-webOS's Back scancode is outside rust-sdl2's standard Scancode enum.
+// Keycode retains the raw value: SDL_SCANCODE_TO_KEYCODE(SDL_SCANCODE_WEBOS_BACK).
+const WEBOS_BACK_KEYCODE: i32 = (1 << 30) | 482;
+/// The TV also delivers Back as the bare 482 (seen in /tmp/luma-home.log on 2026-12-09), so both
+/// forms count as Back.
+const WEBOS_BACK_RAW_KEYCODE: i32 = 482;
+
+fn is_home(key: Keycode, webos: bool) -> bool {
+    webos && i32::from(key) == sdl_events::WEBOS_HOME_KEYCODE
+}
+
+fn is_back(key: Keycode, webos: bool) -> bool {
+    matches!(key, Keycode::Escape | Keycode::AcBack)
+        || i32::from(key) == 461
+        || (webos && matches!(i32::from(key), WEBOS_BACK_KEYCODE | WEBOS_BACK_RAW_KEYCODE))
+}
+
+/// Home build only: logs each key as SDL delivers it, before Luma handles it, so
+/// /tmp/luma-home.log shows whether the TV's remote reaches the app at all.
+/// Appends one line to /tmp/luma-home.log by path. The process launched by sam can leave fd 2
+/// on /dev/null, so the Home trace must not depend on stderr.
+fn home_log(line: &str) {
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/luma-home.log")
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+fn trace_key(event: &Event, focused: bool, visible: bool) {
+    let stamp = OffsetDateTime::now_utc().unix_timestamp();
+    match event {
+        Event::KeyDown {
+            keycode,
+            scancode,
+            repeat,
+            ..
+        } => home_log(&format!(
+            "Luma key down: unix={stamp} keycode={keycode:?} scancode={scancode:?} repeat={repeat} focused={focused} visible={visible}"
+        )),
+        Event::KeyUp {
+            keycode, scancode, ..
+        } => home_log(&format!(
+            "Luma key up: unix={stamp} keycode={keycode:?} scancode={scancode:?} focused={focused} visible={visible}"
+        )),
+        _ => {}
+    }
+}
+
+#[derive(Default)]
+struct BackButton {
+    press: Option<(i32, Instant, bool)>,
+}
+
+impl BackButton {
+    const HOLD: Duration = Duration::from_millis(600);
+
+    fn down(&mut self, key: Keycode, now: Instant) -> bool {
+        if self.press.is_none() {
+            self.press = Some((i32::from(key), now, false));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn consume(&mut self) {
+        if let Some((_, _, consumed)) = &mut self.press {
+            *consumed = true;
+        }
+    }
+
+    fn native_hold(&mut self, now: Instant) -> bool {
+        self.down(Keycode::AcBack, now);
+        let fresh = self.press.is_some_and(|(_, _, consumed)| !consumed);
+        self.consume();
+        fresh
+    }
+
+    fn key_down(&mut self, state: &mut State, key: Keycode, now: Instant) -> Vec<Effect> {
+        if !self.down(key, now) {
+            return vec![];
+        }
+        if state.overlay.is_some() || state.moving.is_some() {
+            // Dismiss once and consume the whole physical press, including any
+            // subsequent native Exit notification and the final Back release.
+            self.consume();
+            state.back()
+        } else {
+            vec![]
+        }
+    }
+
+    fn held(&mut self, now: Instant) -> bool {
+        if let Some((_, start, fired)) = &mut self.press
+            && !*fired
+            && now.duration_since(*start) >= Self::HOLD
+        {
+            *fired = true;
+            return true;
+        }
+        false
+    }
+
+    /// A delayed poll can see release before the hold timer: still classify it
+    /// by elapsed time, and never issue short Back after a fired long press.
+    fn release(&mut self, key: Keycode, now: Instant) -> Option<bool> {
+        let (pressed, start, fired) = self.press?;
+        if pressed != i32::from(key) {
+            return None;
+        }
+        self.press = None;
+        (!fired).then_some(now.duration_since(start) >= Self::HOLD)
+    }
+
+    fn cancel(&mut self) {
+        self.press = None;
+    }
+}
+
+/// The green button: released before HOLD it opens the favourites, held for HOLD it stars the focused title.
+#[derive(Default)]
+struct GreenButton {
+    pressed: Option<Instant>,
+}
+
+impl GreenButton {
+    const HOLD: Duration = Duration::from_secs(2);
+}
+
+fn launch_app(state: &mut State, webos: bool, id: String, send: impl FnOnce(Request)) {
+    if scroll_preview::is_placeholder(&id) {
+        state.notify(state.preferences.language.t("scrollTestOnly"));
+        return;
+    }
+    if state.launching {
+        return;
+    }
+    if webos {
+        state.launching = true;
+        send(Request::Launch(id));
+    } else {
+        let title = state
+            .inventory
+            .apps
+            .iter()
+            .find(|a| a.id == id)
+            .map_or(id.as_str(), |app| app.title.as_str());
+        state.notify(
+            state
+                .preferences
+                .language
+                .format("desktopPreview", &[("app", title)]),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn effects(
+    effects: Vec<Effect>,
+    state: &mut State,
+    platform: &Platform,
+    preferences: &std::path::Path,
+    weather: &weather_service::Service,
+    wallpapers: &wallpapers::Service,
+    webhook: &webhook::Service,
+    updates: &update::Worker,
+) -> bool {
+    for effect in effects {
+        match effect {
+            Effect::Save => {
+                if let Err(error) = storage::save(preferences, &state.preferences) {
+                    eprintln!("{error}");
+                    state.notify(state.preferences.language.t("savedError"));
+                }
+            }
+            effect @ (Effect::Refresh | Effect::Reload) => {
+                state.reload_artwork |= effect == Effect::Reload;
+                if !state.loading {
+                    state.loading = true;
+                    state.dirty = true;
+                    platform.send(Request::Refresh);
+                }
+            }
+            Effect::Launch(id) => {
+                launch_app(state, platform.webos, id, |request| platform.send(request));
+            }
+            Effect::LaunchWithParams { id, params } => {
+                state.launching = true;
+                platform.send(Request::LaunchWithParams { id, params });
+            }
+            Effect::FireWebhook(tile) => webhook.send(tile),
+            Effect::UpdateDownload(release) => updates.request(update::Request::Download(release)),
+            Effect::Quit => return false,
+            Effect::Uninstall(id) => platform.send(Request::Uninstall(id)),
+            Effect::DeleteWallpaper(id) => {
+                wallpapers.delete(id, state.preferences.background.clone())
+            }
+            Effect::PrepareSubtleWallpapers => wallpapers.prepare_subtle(),
+            Effect::IptvStore => platform.send(Request::IptvStore),
+            Effect::Recent {
+                generation,
+                command,
+            } => {
+                platform.send(Request::Recent {
+                    generation,
+                    command,
+                });
+            }
+            Effect::Weather(command) => weather.send(command),
+            Effect::TvInput(request) => platform.send(Request::TvInput(request)),
+            Effect::ScreenOffTimer(request) => platform.send(Request::ScreenOffTimer(request)),
+            Effect::EnergySaving {
+                enabled,
+                restore_mode,
+            } => {
+                platform.send(Request::EnergySaving {
+                    enabled,
+                    restore_mode,
+                });
+            }
+            Effect::EnergySavingRead => platform.send(Request::ReadEnergySaving),
+        }
+    }
+    true
+}
+
+fn script(
+    action: &str,
+    state: &mut State,
+    controls: &[state::Control],
+) -> Result<Vec<Effect>, String> {
+    Ok(match action {
+        "home" => {
+            state.open(0);
+            vec![]
+        }
+        "apps" => {
+            state.open(1);
+            vec![]
+        }
+        "settings" => {
+            state.open(2);
+            vec![]
+        }
+        "up" => state.direction(Direction::Up, controls),
+        "down" => state.direction(Direction::Down, controls),
+        "left" => state.direction(Direction::Left, controls),
+        "right" => state.direction(Direction::Right, controls),
+        "enter" => state.activate(),
+        "back" => state.back(),
+        "recents" | "hold-back" => state.open_recents(),
+        "menu" => {
+            state.options();
+            vec![]
+        }
+        "hold" => {
+            state.hold();
+            vec![]
+        }
+        "wait" => vec![],
+        action if action.starts_with("type:") => {
+            let field = if state.text_input_active() {
+                state.keyboard_field
+            } else {
+                match state.subpage {
+                    Some(state::Subpage::WeatherLocation) => state::TextField::Location,
+                    Some(state::Subpage::Input(_)) => state::TextField::InputName,
+                    Some(state::Subpage::Greeting) => state::TextField::GreetingName,
+                    _ => state::TextField::Apps,
+                }
+            };
+            if !state.text_input_active() {
+                state.open_keyboard(field);
+            }
+            state.text(&action[5..]);
+            vec![]
+        }
+        "await-search" => vec![],
+        "await-weather" => vec![],
+        "await-recents" => vec![],
+        "await-upload" => vec![],
+        "await-tile-editor" => vec![],
+        _ => return Err(format!("Unknown scripted action: {action}")),
+    })
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("Luma native: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn compose(state: &mut State, assets: &view::Assets, now: OffsetDateTime) -> view::Scene {
+    let scene = view::scene(state, assets, now);
+    if !state.pointer && state.overlay.is_none() && state.reveal_focus(&scene.controls) {
+        view::scene(state, assets, now)
+    } else {
+        scene
+    }
+}
+
+fn wallpaper_upload_active(state: &State, webos: bool, focused: bool, visible: bool) -> bool {
+    // Desktop users need to switch to a browser without invalidating the upload URL.
+    visible && (!webos || focused) && matches!(state.overlay, Some(Overlay::WallpaperUpload))
+}
+
+fn input_refresh_active(state: &State, webos: bool, focused: bool, visible: bool) -> bool {
+    webos
+        && focused
+        && visible
+        && !state.loading
+        && (state.overlay.is_none() || matches!(state.overlay, Some(Overlay::Inputs)))
+        && state.moving.is_none()
+        && state.pressed.is_none()
+        && state.recents.visibility == 0.
+}
+
+fn home_on_focus(state: &State, webos: bool, was_focused: bool) -> bool {
+    webos
+        && !was_focused
+        && !state.loading
+        && state.page != state::Page::Settings
+        && state.overlay.is_none()
+        && state.moving.is_none()
+}
+
+fn pointer_motion_active(state: &State, xrel: i32, yrel: i32) -> bool {
+    state.pointer || xrel != 0 || yrel != 0
+}
+
+#[derive(Default)]
+struct PointerMotion {
+    position: Option<(i32, i32)>,
+    suppress_until: Option<Instant>,
+}
+
+impl PointerMotion {
+    fn reset(&mut self) {
+        self.reset_at(Instant::now());
+    }
+
+    fn reset_at(&mut self, now: Instant) {
+        self.position = None;
+        self.suppress_until = Some(now + Duration::from_millis(750));
+    }
+
+    fn accept(&mut self, state: &State, x: i32, y: i32, xrel: i32, yrel: i32) -> bool {
+        self.accept_at(state, (x, y), (xrel, yrel), Instant::now())
+    }
+
+    fn accept_at(
+        &mut self,
+        state: &State,
+        position: (i32, i32),
+        relative: (i32, i32),
+        now: Instant,
+    ) -> bool {
+        let previous = self.position.replace(position);
+        // An active Magic Pointer can keep moving across the foreground handoff.
+        // Track its position during the grace period without stealing Home focus.
+        if self.suppress_until.is_some_and(|until| now < until) {
+            return false;
+        }
+        // webOS may report the restored cursor position with a nonzero delta.
+        // Establish a fresh baseline before allowing hover to replace remote focus.
+        previous.is_some_and(|previous| previous != position)
+            && pointer_motion_active(state, relative.0, relative.1)
+    }
+}
+
+fn animation_wait(vsync: bool, elapsed: Duration) -> u32 {
+    if vsync {
+        0
+    } else {
+        Duration::from_millis(16)
+            .saturating_sub(elapsed)
+            .as_millis() as u32
+    }
+}
+
+fn weather_tick(
+    state: &mut State,
+    service: &weather_service::Service,
+    extra: &mut Vec<Option<weather_service::Service>>,
+    visible: bool,
+) {
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let (command, changed) = state.weather.sync(
+        &state.preferences,
+        visible && state.page == state::Page::Home,
+        now,
+    );
+    state.dirty |= changed;
+    service.generations(state.weather.generations());
+    if let Some(command) = command {
+        service.send(command);
+    }
+    while let Ok(response) = service.receiver.try_recv() {
+        match response {
+            weather_service::Response::Search { id, result } => {
+                state.dirty |= state.weather.accept_search(id, result)
+            }
+            weather_service::Response::Forecast { id, key, result } => {
+                let (changed, command) = state.weather.accept_forecast(id, &key, result, now);
+                state.dirty |= changed;
+                if let Some(command) = command {
+                    service.send(command);
+                }
+            }
+        }
+    }
+    for (index, config) in state.preferences.extra_weather.iter().enumerate() {
+        if index == extra.len() {
+            extra.push(None);
+        }
+        if extra[index].is_none()
+            && config.enabled
+            && config.location.is_some()
+            && visible
+            && state.page == state::Page::Home
+        {
+            let instance = service.instance(index);
+            state.extra_weather[index].cache = instance.cached();
+            extra[index] = Some(instance);
+        }
+        let Some(service) = &extra[index] else {
+            continue;
+        };
+        let weather = &mut state.extra_weather[index];
+        let (command, changed) =
+            weather.sync_widget(config, visible && state.page == state::Page::Home, now);
+        state.dirty |= changed;
+        service.generations(weather.generations());
+        if let Some(command) = command {
+            service.send(command);
+        }
+        while let Ok(response) = service.receiver.try_recv() {
+            if let weather_service::Response::Forecast { id, key, result } = response {
+                let (changed, command) = weather.accept_forecast(id, &key, result, now);
+                state.dirty |= changed;
+                if let Some(command) = command {
+                    service.send(command);
+                }
+            }
+        }
+    }
+}
+
+fn scripted_click(
+    sdl: &sdl2::Sdl,
+    window: &sdl2::video::Window,
+    position: &str,
+) -> Result<(), String> {
+    let coordinates: Vec<f32> = position
+        .split(':')
+        .map(|value| value.parse::<f32>().map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    let [x, y] = coordinates.as_slice() else {
+        return Err("click: expects logical x:y coordinates".into());
+    };
+    if !x.is_finite() || !y.is_finite() {
+        return Err("Pointer coordinates must be finite".into());
+    }
+    let (w, h) = window.size();
+    let scale = (w as f32 / 1920.).min(h as f32 / 1080.);
+    let x = (x * scale + (w as f32 - 1920. * scale) / 2.).round() as i32;
+    let y = (y * scale + (h as f32 - 1080. * scale) / 2.).round() as i32;
+    let events = sdl.event()?;
+    for event in [
+        Event::MouseButtonDown {
+            timestamp: 0,
+            window_id: window.id(),
+            which: SCRIPT_POINTER,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x,
+            y,
+        },
+        Event::MouseButtonUp {
+            timestamp: 0,
+            window_id: window.id(),
+            which: SCRIPT_POINTER,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x,
+            y,
+        },
+    ] {
+        events.push_event(event)?;
+    }
+    Ok(())
+}
+
+/// sam discards a system app's output. As Home, keep it in a small log.
+#[cfg(all(feature = "webos", unix))]
+fn log_home_output() {
+    use std::os::unix::io::IntoRawFd;
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open("/tmp/luma-home.log")
+    {
+        unsafe { libc::dup2(file.into_raw_fd(), 2) };
+    }
+    unsafe { sdl2::sys::SDL_LogSetAllPriority(sdl2::sys::SDL_LogPriority::SDL_LOG_PRIORITY_INFO) };
+}
+
+/// The next explicitly requested diagnostic prewarm. Jobs wait while the scene would not
+/// contain their page (fully shown Recents replaces it), rather than preparing Recents again.
+fn next_prewarm(
+    prewarm: &mut Vec<state::Page>,
+    state: &state::State,
+    idle: bool,
+) -> Option<state::Page> {
+    if !idle || state.dirty || view::recents_replaces_page(state) {
+        return None;
+    }
+    prewarm.pop()
+}
+
+fn run() -> Result<(), String> {
+    let startup = Instant::now();
+    // In place of LG's Home, before parsing, so option errors are kept too.
+    // Diagnostic for the Home log: which exe the process sees and whether it takes over Home.
+    #[cfg(all(feature = "webos", unix))]
+    home_log(&format!(
+        "Luma start: pid={} exe={:?} runs_as_lg_home={}",
+        std::process::id(),
+        std::env::current_exe().ok(),
+        platform::runs_as_lg_home()
+    ));
+    #[cfg(all(feature = "webos", unix))]
+    if platform::runs_as_lg_home() {
+        log_home_output();
+    }
+    let mut options = Options::parse()?;
+    // A staged Home manifest (webOS 10/11) is only recognised from its launch parameters.
+    #[cfg(all(feature = "webos", unix))]
+    if options.webos_home && !platform::runs_as_lg_home() {
+        log_home_output();
+    }
+    let webos = cfg!(feature = "webos");
+    // Exercise the shipping shader profile on a desktop without enabling TV services.
+    let gles = webos || std::env::var("LUMA_GLES").as_deref() == Ok("1");
+    let mut startup_stages = std::collections::BTreeMap::new();
+    let mut startup_stage = |stage: &str| {
+        startup_stages.insert(stage.to_owned(), startup.elapsed().as_secs_f64() * 1000.);
+        if webos {
+            eprintln!(
+                "Luma startup: {stage} after {} ms",
+                startup.elapsed().as_millis()
+            );
+        }
+    };
+    if !webos && std::path::Path::new("/etc/starfish-release").exists() {
+        return Err("This desktop build cannot run on a TV. Build with --features webos.".into());
+    }
+    if webos {
+        if !options.webos_home && platform::redirect_to_home()? {
+            return Ok(());
+        }
+        let surface_id = if options.webos_home {
+            platform::home_id()
+        } else {
+            platform::APP_ID
+        };
+        // SDL-webOS reads APPID for its shell surface and getenv (not a hint)
+        // for WMCLASS. Set these before video init and before starting workers.
+        // SAFETY: startup is still single-threaded here.
+        unsafe {
+            std::env::set_var("APPID", surface_id);
+            std::env::set_var("SDL_VIDEO_WAYLAND_WMCLASS", surface_id);
+        }
+        eprintln!("Luma webOS surface: {surface_id}");
+        sdl2::hint::set("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
+        // Magic Remotes send the separate Exit key for a long Back press.
+        // Claim it before video init so the compositor does not close Luma.
+        sdl2::hint::set("SDL_WEBOS_ACCESS_POLICY_KEYS_EXIT", "true");
+        // While Luma is foreground, Home returns to its Home tab, including normal tile
+        // and Home Chooser launches. This surface policy is not a global Home-key filter.
+        sdl2::hint::set("SDL_WEBOS_ACCESS_POLICY_KEYS_HOME", "true");
+        // SDL-webOS answers tvpower's screen saver requests with `ack: !suspend_screensaver`, and
+        // SDL suspends the screen saver unless this hint allows it: LG's screen saver never
+        // started while Luma was in front. A launcher has no video to protect.
+        sdl2::hint::set("SDL_VIDEO_ALLOW_SCREENSAVER", "1");
+        // Luma owns lifecycle v2 below, both under its own identity and in place of LG Home.
+        // Disable SDL's competing app-named connection before video initialization. A staged
+        // LG Home keeps its existing SDL/root registration behavior.
+        if platform::direct_lifecycle_id(options.webos_home, platform::runs_as_lg_home()).is_some()
+        {
+            sdl2::hint::set("SDL_WEBOS_REGISTER_APP", "0");
+        }
+    }
+    // Resolve the local offset before artwork, HTTP or platform workers start.
+    let local_offset = OffsetDateTime::now_local()
+        .map(|now| now.offset())
+        .unwrap_or(time::UtcOffset::UTC);
+    let root = match options.assets.clone() {
+        Some(root) => root,
+        None if webos => platform::install_dir()?.join("assets"),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".build/assets"),
+    };
+    let assets = view::Assets::load(root, webos)?;
+    startup_stage("asset metadata");
+    let default_preferences = options
+        .preferences
+        .clone()
+        .map(Ok)
+        .unwrap_or_else(|| storage::default_path(webos))?;
+    let preferences_path = if options.test_extra_apps > 0 && options.preferences.is_none() {
+        default_preferences.with_file_name("scroll-preview-preferences.json")
+    } else {
+        default_preferences.clone()
+    };
+    // Start the preview with the user's current choices, but keep test favorites
+    // and hidden placeholders out of their normal preferences file.
+    let initial_preferences = if options.test_extra_apps > 0
+        && options.preferences.is_none()
+        && !preferences_path.exists()
+    {
+        storage::load(&default_preferences)?
+    } else {
+        storage::load(&preferences_path)?
+    };
+    let public_update_checks = update::public_checks_enabled(
+        !options.script.is_empty(),
+        options.test_update_version.is_some(),
+    );
+    if webos && let Some(directory) = preferences_path.parent() {
+        app_artwork::set_disk_cache(directory.join("icon-cache"));
+        renderer::set_program_cache(directory.join("shader-cache"));
+        preload::set_image_cache(directory.join("image-cache"));
+    }
+    let mut state = State::new(initial_preferences);
+    state.warm_iptv_catalog();
+    if let Some(version) = &options.test_update_version {
+        eprintln!(
+            "Luma update preview: simulated version {version}; public release check disabled"
+        );
+        state.available_update = (version != env!("CARGO_PKG_VERSION")).then(|| version.clone());
+        state.update_status = update::Status::Checked;
+    } else if public_update_checks {
+        state.update_status = update::Status::Checking;
+    }
+    // Scripted desktop captures must never open a server on the real LAN.
+    let mut wallpaper_service =
+        wallpapers::Service::new(&preferences_path, !webos && !options.script.is_empty())?;
+    if state.preferences.subtle_photo_gradient {
+        // Uploads from an older version; the worker handles this after its first catalog.
+        wallpaper_service.prepare_subtle();
+    }
+    let mut tile_editor_service = tile_editor::Service::new(!webos && !options.script.is_empty())?;
+    if options.test_extra_apps > 0 {
+        eprintln!(
+            "Luma scroll preview: explicit {}-app expansion; preferences {}",
+            options.test_extra_apps,
+            preferences_path.display()
+        );
+    }
+    if webos && options.weather_test_server.is_some() {
+        return Err("Weather test servers are only available in desktop builds".into());
+    }
+    let weather_cache = weather_service::cache_path(&preferences_path);
+    state.weather.cache = weather_service::load_cache(&weather_cache);
+    let mut extra_weather_services = Vec::new();
+    let weather_service = weather_service::Service::new(
+        weather_service::Client::new(options.weather_test_server.as_deref())?,
+        weather_cache,
+    );
+    let updates = update::Worker::new(
+        webos && public_update_checks,
+        update::reported_path(&preferences_path),
+    );
+    if webos && options.market_test_server.is_some() {
+        return Err("Market test servers are only available in desktop builds".into());
+    }
+    let market_service = markets::Service::new(
+        options.market_test_server.as_deref(),
+        options.script.is_empty()
+            && options.time.is_none()
+            && options.frames.is_none()
+            && options.screenshot.is_none(),
+    )?;
+    let platform = Platform::new(webos);
+    let webhook_service = webhook::Service::new();
+    let update_service = update::Service::new(public_update_checks);
+    effects(
+        vec![Effect::Refresh],
+        &mut state,
+        &platform,
+        &preferences_path,
+        &weather_service,
+        &wallpaper_service,
+        &webhook_service,
+        &updates,
+    );
+    startup_stage("preferences and workers");
+
+    // The first scene's images need no GL context: decode them on other cores while SDL,
+    // the window and the shaders start, instead of serially before the first frame.
+    {
+        let now = options
+            .time
+            .unwrap_or_else(|| OffsetDateTime::now_utc().to_offset(local_offset));
+        let scene = view::scene(&state, &assets, now);
+        let has_glass = scene
+            .draw
+            .iter()
+            .any(|draw| matches!(draw, renderer::Draw::Glass(..)));
+        let mut paths = Vec::new();
+        for draw in &scene.draw {
+            if let renderer::Draw::Image(path, rect, ..)
+            | renderer::Draw::TintedImage(path, rect, ..)
+            | renderer::Draw::CoverImage(path, rect, ..) = draw
+                && !path.ends_with(".lvec")
+            {
+                paths.push((path.clone(), preload::Kind::Image));
+                let full_screen = rect.x <= 0.
+                    && rect.y <= 0.
+                    && rect.x + rect.w >= 1920.
+                    && rect.y + rect.h >= 1080.;
+                if has_glass && full_screen {
+                    let sidecar = glass_backdrop::sidecar_path(std::path::Path::new(path));
+                    paths.push((
+                        sidecar.to_string_lossy().into_owned(),
+                        preload::Kind::GlassAtlas,
+                    ));
+                }
+            }
+        }
+        preload::start(paths, 3);
+    }
+    let sdl = sdl2::init()?;
+    // Controller initialization must not prevent remote-only use on older TVs.
+    let mut gamepads = gamepad::Gamepads::new(&sdl)
+        .map_err(|error| eprintln!("Luma controllers unavailable: {error}"))
+        .ok();
+    let mut feedback = feedback::Feedback::default();
+    let drivers: Vec<_> = sdl2::video::drivers().collect();
+    if webos && !drivers.contains(&"wayland") {
+        return Err(format!(
+            "SDL has no Wayland backend (drivers: {}). Rebuild the package with the SDL-webOS runtime.",
+            drivers.join(", ")
+        ));
+    }
+    let video = sdl.video().map_err(|error| {
+        format!(
+            "SDL video initialization: {error}; drivers: {}; XDG_RUNTIME_DIR={:?}; WAYLAND_DISPLAY={:?}",
+            drivers.join(", "),
+            std::env::var_os("XDG_RUNTIME_DIR"),
+            std::env::var_os("WAYLAND_DISPLAY"),
+        )
+    })?;
+    eprintln!("Luma SDL video driver: {}", video.current_video_driver());
+    startup_stage("SDL video");
+    let attributes = video.gl_attr();
+    if gles {
+        attributes.set_context_profile(GLProfile::GLES);
+        attributes.set_context_version(2, 0);
+    } else {
+        attributes.set_context_profile(GLProfile::Core);
+        attributes.set_context_version(3, 2);
+    }
+    attributes.set_double_buffer(true);
+    attributes.set_alpha_size(8);
+    attributes.set_depth_size(0);
+    attributes.set_stencil_size(0);
+    let requested = options.resolution.unwrap_or(if webos {
+        Size::HD
+    } else {
+        Size::new(1280, 720)
+    });
+    let start_hidden = options.start_hidden();
+    if let Some(mode) = &options.preload {
+        eprintln!("Luma launch: preload={mode}; starting hidden until Home is launched");
+    }
+    let create_window = || {
+        let mut builder = video.window("Luma", requested.width, requested.height);
+        builder.opengl().allow_highdpi().position_centered();
+        if start_hidden {
+            builder.hidden();
+        }
+        if options.fullscreen || (webos && options.resolution.is_none()) {
+            builder.fullscreen_desktop();
+        } else if webos {
+            builder.borderless();
+        } else {
+            builder.resizable();
+        }
+        let window = builder.build().map_err(|e| e.to_string())?;
+        let context = window.gl_create_context()?;
+        Ok::<_, String>((window, context))
+    };
+    let mut opened = None;
+    let mut failures = Vec::new();
+    // MSAA is the default on TV and desktop. The System setting is applied only at launch.
+    let text_config = text_rendering::Configuration::new(
+        state.preferences.text_rendering,
+        std::env::var("LUMA_MSAA").ok().as_deref(),
+        std::env::var("LUMA_EMBOLDEN").ok().as_deref(),
+    );
+    eprintln!(
+        "Luma text rendering: {:?}, embolden {} px",
+        text_config.mode, text_config.embolden
+    );
+    for &samples in text_config.sample_counts {
+        attributes.set_multisample_buffers(u8::from(samples > 0));
+        attributes.set_multisample_samples(samples);
+        match create_window() {
+            Ok(window) => {
+                opened = Some(window);
+                break;
+            }
+            Err(error) => failures.push(format!("{samples}x MSAA: {error}")),
+        }
+    }
+    let (window, _context) = opened.ok_or_else(|| failures.join("; "))?;
+    gl::load_with(|name| video.gl_get_proc_address(name) as *const _);
+    if !webos {
+        unsafe { gl::Enable(gl::MULTISAMPLE) };
+    }
+    let mut samples = 0;
+    unsafe { gl::GetIntegerv(gl::SAMPLES, &mut samples) };
+    eprintln!("Luma GL multisampling: {samples} samples");
+    startup_stage("window and GL context");
+    let vsync = match video.gl_set_swap_interval(1) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("VSync: {error}");
+            false
+        }
+    };
+    let mut renderer =
+        renderer::Renderer::new(&assets.root.join("font.ttf"), gles, text_config.embolden)?;
+    startup_stage("renderer");
+    // Redraw only what changed since the back buffer's frame (LUMA_PARTIAL=0 draws in full).
+    let partial = (std::env::var("LUMA_PARTIAL").as_deref() != Ok("0"))
+        .then(egl_damage::PartialUpdate::load)
+        .flatten();
+    eprintln!(
+        "Luma partial redraw: {}",
+        partial
+            .as_ref()
+            .map_or("off", egl_damage::PartialUpdate::describe)
+    );
+    let mut damage_tracker = damage::Tracker::default();
+    // Hidden pages are demand-loaded. Only the explicit diagnostic script action
+    // queues preparation: doing it automatically blocks SDL input/lifecycle events.
+    let mut prewarm: Vec<state::Page> = Vec::new();
+    let profile_finish = std::env::var("LUMA_PROFILE_FINISH").as_deref() == Ok("1");
+    let verify_damage = std::env::var("LUMA_DAMAGE_VERIFY").as_deref() == Ok("1");
+    // Partial frames: verified, mismatched, worst pixels, largest difference; full frames alike.
+    let mut damage_report = (0usize, 0usize, 0usize, 0u8);
+    let mut full_report = (0usize, 0usize, 0usize, 0u8);
+    let mut redrawn_total = 0.;
+    let mut profile = diagnostics::Profile::default();
+    let mut presented = 0usize;
+    // What the Apps page and the Settings sections first draw: images decoded in the
+    // background once Home is ready, then images, logos and text prepared one small piece
+    // per idle pass while nothing animates, so their first opening is smooth.
+    let mut drawer_artwork_due = false;
+    let mut poster_fetcher: Option<tmdb_images::PosterFetcher> = None;
+    let mut drawer_artwork: Option<std::sync::mpsc::Receiver<(String, Option<image::RgbaImage>)>> =
+        None;
+    let mut drawer_vectors: Vec<String> = Vec::new();
+    let mut decoded_icons = VecDeque::new();
+    let mut idle_text: VecDeque<renderer::Draw> = VecDeque::new();
+    // When the app inventory last arrived: a Home relaunch already refreshes it, so the
+    // window events that follow (Restored, FocusGained) need not ask again right away.
+    let mut inventory_at: Option<Instant> = None;
+    let mut first_frame_stats = None;
+    let mut first_ready_frame_stats = None;
+    let mut startup_inventory_reported = false;
+    let mut captured = None;
+    let mut last_drawable = None;
+    let mut events = sdl.event_pump()?;
+    // App lifecycle: sam sends "relaunch" (bring the running Luma to the front) instead of
+    // killing and restarting it, and "close" when it wants Luma to exit. `end_registration`
+    // drops a staged Home's registration (webOS 10/11) if a relaunch did not reach the front.
+    type EndRegistration = Box<dyn Fn()>;
+    #[cfg(not(all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+    let (lifecycle_event, end_registration): (Option<u32>, Option<EndRegistration>) = (None, None);
+    #[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
+    let (lifecycle_event, end_registration): (Option<u32>, Option<EndRegistration>) = if webos {
+        let subsystem = sdl.event()?;
+        // SAFETY: registers one SDL user event type before any are pushed.
+        let event_type = unsafe { subsystem.register_event()? };
+        let pusher = move |sender: sdl2::event::EventSender| {
+            move |lifecycle: platform::Lifecycle| {
+                let code = match lifecycle {
+                    platform::Lifecycle::Relaunch => 1,
+                    platform::Lifecycle::Close => 2,
+                };
+                let _ = sender.push_event(Event::User {
+                    timestamp: 0,
+                    window_id: 0,
+                    type_: event_type,
+                    code,
+                    data1: std::ptr::null_mut(),
+                    data2: std::ptr::null_mut(),
+                });
+            }
+        };
+        // SAFETY: geteuid has no preconditions.
+        let as_root = unsafe { libc::geteuid() } == 0;
+        if !options.webos_home {
+            // SDL/libhelpers already owns APP_ID on LS2, even with SDL automatic lifecycle
+            // registration disabled. Share that connection rather than LSRegister it again.
+            let push = pusher(subsystem.event_sender());
+            match helper_lifecycle::subscribe(move |message| {
+                eprintln!("Luma lifecycle (shared libhelpers): {message}");
+                if let Some(lifecycle) = platform::Lifecycle::from_reply(&message) {
+                    push(lifecycle);
+                }
+            }) {
+                Ok(()) => {
+                    eprintln!("Luma lifecycle: registerApp submitted on SDL/libhelpers connection");
+                    (Some(event_type), None)
+                }
+                Err(error) => {
+                    eprintln!("Luma lifecycle: {error}; continuing without registration");
+                    (None, None)
+                }
+            }
+        } else if let Some(app_id) =
+            platform::direct_lifecycle_id(options.webos_home, platform::runs_as_lg_home())
+        {
+            // In place of LG's Home executable (webOS 5/6), its path-bound role allows
+            // the LG Home identity on Luma's own lifecycle-v2 connection.
+            let push = pusher(subsystem.event_sender());
+            luna::subscribe(
+                Some(app_id),
+                "luna://com.webos.applicationManager/registerApp",
+                &serde_json::json!({"id": app_id}),
+                // sam answers "registered" at once; without it sam would end Home later.
+                Duration::from_secs(10),
+                move |message| {
+                    eprintln!("Luma lifecycle: {message}");
+                    let refused = message
+                        .get("returnValue")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(false);
+                    match platform::Lifecycle::from_reply(&message) {
+                        Some(lifecycle) => push(lifecycle),
+                        // Registration lost (e.g. sam restarted): quit, so sam starts Home
+                        // afresh.
+                        None if refused => push(platform::Lifecycle::Close),
+                        None => {}
+                    }
+                },
+            )?;
+            (Some(event_type), None)
+        } else if !as_root {
+            (None, None)
+        } else if platform::home_lifecycle_disabled(
+            std::path::Path::new(platform::HOME_LIFECYCLE_OFF),
+            env!("CARGO_PKG_VERSION"),
+        ) {
+            eprintln!(
+                "Luma lifecycle: {} keeps fallback active for this version; Home stays unregistered",
+                platform::HOME_LIFECYCLE_OFF
+            );
+            (None, None)
+        } else {
+            // A staged Home manifest (webOS 10/11) runs Luma's own executable as root under
+            // LG's app-ID based Home role, which Luma's connection cannot claim. Hold the
+            // registration as that app through `luna-send -a`; sam then expects lifecycle v1.
+            // This does not wait for sam: until it answers, Home is simply unregistered.
+            let push = pusher(subsystem.event_sender());
+            let close = pusher(subsystem.event_sender());
+            match luna::subscribe_as_app(
+                platform::home_id(),
+                "luna://com.webos.applicationManager/registerNativeApp",
+                &serde_json::json!({}),
+                Duration::from_secs(10),
+                move |message| {
+                    eprintln!("Luma lifecycle: {message}");
+                    if let Some(lifecycle) = platform::Lifecycle::from_reply(&message) {
+                        push(lifecycle);
+                    }
+                },
+                // A registration sam had accepted is gone: quit, so sam starts Home afresh.
+                // Never accepted: stay, unregistered, as before.
+                move |registered| {
+                    if registered {
+                        close(platform::Lifecycle::Close);
+                    }
+                },
+            ) {
+                Ok(subscription) => (
+                    Some(event_type),
+                    Some(Box::new(move || subscription.end()) as EndRegistration),
+                ),
+                Err(error) => {
+                    eprintln!("Luma lifecycle: {error}; Home stays unregistered");
+                    (None, None)
+                }
+            }
+        }
+    } else {
+        (None, None)
+    };
+    // Whether a staged Home's relaunch reached the front; see platform::ForegroundCheck.
+    let mut foreground = platform::ForegroundCheck::default();
+    let mut focused = !start_hidden;
+    let mut pointer_motion = PointerMotion::default();
+    pointer_motion.reset();
+    let mut press: Option<Press> = None;
+    let mut back_button = BackButton::default();
+    let mut green_button = GreenButton::default();
+    let mut last_minute = None;
+    let mut frame = 0u64;
+    let mut visible = !start_hidden;
+    let mut running = true;
+    let mut queued_event = None;
+    // SDL starts text input during video init. Keep it off until Luma's keyboard opens: on
+    // webOS 4 some remote keys otherwise arrive as TEXTINPUT with invalid UTF-8, and sdl2
+    // panics converting them ("Invalid TextInput string") before Luma sees the event.
+    video.text_input().stop();
+    let mut text_active = false;
+    // Whether SDL-webOS has reported its text input active for the current system keyboard.
+    let mut text_seen_active = false;
+    let mut initial_focus = options.script.is_empty();
+    let mut startup_cycle_pending = state.preferences.wallpaper_cycle;
+    let mut wallpapers_scanned = false;
+    let launched = Instant::now();
+    // Home build only: a heartbeat line every 10 s. A gap in the log means the loop is stuck.
+    let mut heartbeat = Instant::now();
+    // When to ask for the inventory again after a failed load (State::inventory_failed).
+    let mut inventory_retry: Option<Instant> = None;
+    let mut input_refresh = input_refresh::Refresh::default();
+    let scripted_input = !options.script.is_empty();
+    let mut scene = compose(
+        &mut state,
+        &assets,
+        options.time.unwrap_or_else(OffsetDateTime::now_utc),
+    );
+    while running {
+        let frame_started = Instant::now();
+        if options.webos_home && heartbeat.elapsed() >= Duration::from_secs(10) {
+            heartbeat = frame_started;
+            home_log(&format!(
+                "Luma heartbeat: unix={} frame={frame} focused={focused} visible={visible}",
+                OffsetDateTime::now_utc().unix_timestamp()
+            ));
+        }
+        let now = options
+            .time
+            .unwrap_or_else(|| OffsetDateTime::now_utc().to_offset(local_offset));
+        // Redraw once per minute, or once per second while seconds are shown.
+        let clock_slot = if state.preferences.show_seconds {
+            now.unix_timestamp()
+        } else {
+            now.unix_timestamp() / 60
+        };
+        if last_minute != Some(clock_slot) {
+            last_minute = Some(clock_slot);
+            state.dirty = true;
+        }
+        state.tick();
+        if let Some(effect) = state.tv_input_due() {
+            running &= effects(
+                vec![effect],
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+        }
+        wallpaper_service.set_active(wallpaper_upload_active(&state, webos, focused, visible));
+        while let Ok(event) = wallpaper_service.receiver.try_recv() {
+            match event {
+                wallpapers::Event::Catalog(items) => {
+                    wallpapers_scanned = true;
+                    state.set_wallpapers(items);
+                }
+                wallpapers::Event::Deleted(id, result) => state.wallpaper_deleted(id, result),
+                wallpapers::Event::Session(generation, result)
+                    if generation == wallpaper_service.generation()
+                        && matches!(state.overlay, Some(Overlay::WallpaperUpload)) =>
+                {
+                    if let Err(error) = &result {
+                        eprintln!("Luma wallpaper upload: {error}");
+                    }
+                    state.wallpaper_upload = Some(result);
+                    state.dirty = true;
+                }
+                wallpapers::Event::Ended(generation)
+                    if generation == wallpaper_service.generation()
+                        && matches!(state.overlay, Some(Overlay::WallpaperUpload)) =>
+                {
+                    state.back();
+                    state.notify(state.preferences.language.t("wallpaperUploadEnded"));
+                }
+                _ => {}
+            }
+        }
+        tile_editor_service.set_active(
+            focused && visible && matches!(state.overlay, Some(Overlay::TileEditor)),
+            &state.preferences.custom_tiles,
+        );
+        while let Ok(event) = tile_editor_service.receiver.try_recv() {
+            match event {
+                // Applied even after the dialog closed: the phone was already told it saved.
+                tile_editor::Event::Tiles(revision, tiles) => {
+                    let pending = state.replace_tiles(tiles);
+                    tile_editor_service.acknowledge(revision);
+                    running &= effects(
+                        pending,
+                        &mut state,
+                        &platform,
+                        &preferences_path,
+                        &weather_service,
+                        &wallpaper_service,
+                        &webhook_service,
+                        &updates,
+                    );
+                }
+                tile_editor::Event::Session(generation, result)
+                    if generation == tile_editor_service.generation()
+                        && matches!(state.overlay, Some(Overlay::TileEditor)) =>
+                {
+                    if let Err(error) = &result {
+                        eprintln!("Luma tile editor: {error}");
+                    }
+                    state.tile_editor = Some(result);
+                    state.dirty = true;
+                }
+                tile_editor::Event::Ended(generation)
+                    if generation == tile_editor_service.generation()
+                        && matches!(state.overlay, Some(Overlay::TileEditor)) =>
+                {
+                    state.back();
+                    state.notify(state.preferences.language.t("tileEditorEnded"));
+                }
+                _ => {}
+            }
+        }
+        state.dirty |= assets.artwork.poll(|icon| {
+            if webos {
+                decoded_icons.push_back(std::sync::Arc::downgrade(icon));
+            }
+        });
+        let unix = state::unix_now();
+        let startup_cycle = wallpaper_cycle::startup_due(
+            state.preferences.wallpaper_cycle,
+            startup_cycle_pending,
+            wallpapers_scanned,
+            launched.elapsed(),
+        );
+        if focused
+            && visible
+            && state.overlay.is_none()
+            && state.moving.is_none()
+            && state.deleting_wallpaper.is_none()
+            && !state.animating()
+            && (startup_cycle
+                || wallpaper_cycle::due(
+                    state.preferences.wallpaper_cycle,
+                    state.preferences.wallpaper_changed,
+                    unix,
+                ))
+        {
+            let cycled = state.cycle_wallpaper(unix);
+            if startup_cycle {
+                startup_cycle_pending = false;
+            }
+            if cycled && let Err(error) = storage::save(&preferences_path, &state.preferences) {
+                eprintln!("{error}");
+            }
+        }
+        while let Ok(response) = updates.receiver.try_recv() {
+            state.install_response(response);
+        }
+        if std::mem::take(&mut state.reset_icon_cache) {
+            assets.artwork.reset_icon_cache();
+            assets.artwork.prefetch(
+                state
+                    .inventory
+                    .apps
+                    .iter()
+                    .filter(|app| crate::branding::for_key(&app.brand).is_none())
+                    .filter_map(|app| app.icon.clone()),
+            );
+        }
+        while let Ok(response) = platform.receiver.try_recv() {
+            match response {
+                Response::Inventory(Ok((mut inventory, warning))) => {
+                    inventory_at = Some(Instant::now());
+                    if warning.is_none() {
+                        input_refresh.superseded(Instant::now());
+                    }
+                    if std::mem::take(&mut state.reload_artwork) {
+                        assets.artwork.reset();
+                    } else {
+                        assets.artwork.refresh();
+                    }
+                    scroll_preview::append(
+                        &mut inventory,
+                        options.test_extra_apps,
+                        state.preferences.language,
+                    );
+                    state.set_inventory(inventory, warning);
+                    if !startup_inventory_reported {
+                        // The first inventory names the dock's apps: decode their surfaces
+                        // on the startup workers instead of one by one in the first frame.
+                        let scene = view::scene(&state, &assets, now);
+                        preload::start(
+                            scene
+                                .draw
+                                .iter()
+                                .filter_map(|draw| match draw {
+                                    renderer::Draw::Image(path, ..)
+                                    | renderer::Draw::TintedImage(path, ..)
+                                    | renderer::Draw::CoverImage(path, ..)
+                                        if !path.ends_with(".lvec")
+                                            && !renderer.has_image(path) =>
+                                    {
+                                        Some((path.clone(), preload::Kind::Image))
+                                    }
+                                    _ => None,
+                                })
+                                .collect(),
+                            3,
+                        );
+                    }
+                    if !startup_inventory_reported {
+                        startup_stage("app inventory");
+                        startup_inventory_reported = true;
+                    }
+                    // Decode every installed icon now, on the artwork worker, rather than when
+                    // the Apps page first shows it: a long-running Home then opens Apps ready.
+                    assets.artwork.prefetch(
+                        state
+                            .inventory
+                            .apps
+                            .iter()
+                            .filter(|app| crate::branding::for_key(&app.brand).is_none())
+                            .filter_map(|app| app.icon.clone()),
+                    );
+                    if initial_focus
+                        && state.focus == Target::Nav(0)
+                        && state.page == state::Page::Home
+                    {
+                        state.focus = state.first_content();
+                    }
+                    initial_focus = false;
+                }
+                Response::Inventory(Err(error)) => {
+                    if let Some(delay) = state.inventory_failed(error) {
+                        eprintln!(
+                            "Luma TV inventory: retry {} in {} s",
+                            state.inventory_failures,
+                            delay.as_secs()
+                        );
+                        inventory_retry = Some(Instant::now() + delay);
+                    } else if initial_focus {
+                        state.focus = state.first_content();
+                        initial_focus = false;
+                    }
+                }
+                Response::Inputs(result) => {
+                    if let Err(error) = input_refresh.completed(Instant::now(), result) {
+                        eprintln!("Luma input refresh: {error}");
+                    }
+                }
+                Response::Launched { id, result } => {
+                    state.launching = false;
+                    match result {
+                        Err(error) => {
+                            eprintln!("{error}");
+                            state.notify(state.preferences.language.t("appOpenError"));
+                        }
+                        Ok(()) => {
+                            state.notice = None;
+                            state.dirty = true;
+                            let pending = state.record_app_launch(&id);
+                            running &= effects(
+                                pending,
+                                &mut state,
+                                &platform,
+                                &preferences_path,
+                                &weather_service,
+                                &wallpaper_service,
+                                &webhook_service,
+                                &updates,
+                            );
+                        }
+                    }
+                }
+                Response::ScreenOffTimer { request, result } => {
+                    let pending = state.screen_off_response(request, result);
+                    running &= effects(
+                        pending,
+                        &mut state,
+                        &platform,
+                        &preferences_path,
+                        &weather_service,
+                        &wallpaper_service,
+                        &webhook_service,
+                        &updates,
+                    );
+                }
+                Response::TvInput { request, result } => {
+                    let pending = state.tv_input_response(request, result);
+                    running &= effects(
+                        pending,
+                        &mut state,
+                        &platform,
+                        &preferences_path,
+                        &weather_service,
+                        &wallpaper_service,
+                        &webhook_service,
+                        &updates,
+                    );
+                }
+                Response::EnergySaving { enabled, result } => {
+                    let pending = state.energy_saving_response(enabled, result);
+                    running &= effects(
+                        pending,
+                        &mut state,
+                        &platform,
+                        &preferences_path,
+                        &weather_service,
+                        &wallpaper_service,
+                        &webhook_service,
+                        &updates,
+                    );
+                }
+                Response::EnergySavingRead(result) => {
+                    let pending = state.energy_saving_read(result);
+                    running &= effects(
+                        pending,
+                        &mut state,
+                        &platform,
+                        &preferences_path,
+                        &weather_service,
+                        &wallpaper_service,
+                        &webhook_service,
+                        &updates,
+                    );
+                }
+                Response::Uninstalled { id, result } => {
+                    let pending = state.uninstall_response(id, result);
+                    running &= effects(
+                        pending,
+                        &mut state,
+                        &platform,
+                        &preferences_path,
+                        &weather_service,
+                        &wallpaper_service,
+                        &webhook_service,
+                        &updates,
+                    );
+                }
+                Response::IptvStore(result) => {
+                    // The Home build's stderr goes to /dev/null, so the log file must carry this.
+                    if options.webos_home {
+                        match &result {
+                            Ok(store) => home_log(&format!(
+                                "Luma IPTV store: favourites={} watched={}",
+                                store.favourites.len(),
+                                store.watched.len()
+                            )),
+                            Err(error) => home_log(&format!("Luma IPTV store error: {error}")),
+                        }
+                    }
+                    running &= effects(
+                        state.iptv_store_reply(result),
+                        &mut state,
+                        &platform,
+                        &preferences_path,
+                        &weather_service,
+                        &wallpaper_service,
+                        &webhook_service,
+                        &updates,
+                    );
+                }
+                Response::Recent {
+                    generation,
+                    command,
+                    result,
+                } => {
+                    if webos
+                        && result.is_ok()
+                        && let recents::Command::Launch(id) = &command
+                    {
+                        let pending = state.record_app_launch(id);
+                        running &= effects(
+                            pending,
+                            &mut state,
+                            &platform,
+                            &preferences_path,
+                            &weather_service,
+                            &wallpaper_service,
+                            &webhook_service,
+                            &updates,
+                        );
+                    }
+                    let preview = !webos
+                        && state.recents_open()
+                        && generation == state.recents.generation
+                        && result.is_ok()
+                        && matches!(command, recents::Command::Launch(_));
+                    let pending = state.recent_response(generation, command, result);
+                    if preview {
+                        state.notify(state.preferences.language.t("recentDesktop"));
+                    }
+                    running &= effects(
+                        pending,
+                        &mut state,
+                        &platform,
+                        &preferences_path,
+                        &weather_service,
+                        &wallpaper_service,
+                        &webhook_service,
+                        &updates,
+                    );
+                }
+            }
+        }
+        while let Ok(webhook::Response::Done { title, result }) =
+            webhook_service.receiver.try_recv()
+        {
+            let key = match result {
+                Ok(()) => "tileSent",
+                Err(error) => {
+                    eprintln!("Luma webhook {title}: {error}");
+                    "tileFailed"
+                }
+            };
+            state.notify(state.preferences.language.format(key, &[("tile", &title)]));
+        }
+        weather_tick(
+            &mut state,
+            &weather_service,
+            &mut extra_weather_services,
+            visible,
+        );
+        state.dirty |= state.markets.tick(
+            &market_service,
+            &state.preferences,
+            state.page,
+            visible,
+            OffsetDateTime::now_utc().unix_timestamp(),
+        );
+        let tmdb_changed = state.tmdb_tick(visible);
+        state.dirty |= tmdb_changed;
+        // Posters: uploaded here, on the SDL thread, before this pass builds its frame.
+        // Downloads and decoding stay on the worker.
+        if let Some(fetcher) = &poster_fetcher {
+            while let Some((key, image)) = fetcher.try_recv() {
+                if let Some((key, image)) = state.tmdb_posters.finish(key, image) {
+                    renderer.adopt_image(key, Some(image));
+                    state.dirty = true;
+                }
+            }
+        }
+        let poster_keys = state.tmdb_poster_keys(visible);
+        state.dirty |= state
+            .tmdb_posters
+            .sync(&poster_keys, |key| renderer.has_image(key));
+        for key in state.tmdb_posters.take_requests() {
+            poster_fetcher
+                .get_or_insert_with(tmdb_images::PosterFetcher::new)
+                .request(key);
+        }
+        let iptv_search_changed = state.iptv_search_tick();
+        state.dirty |= iptv_search_changed;
+        let launches = state.take_iptv_launches();
+        if !launches.is_empty() {
+            running &= effects(
+                launches,
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+        }
+        let store_reads = state.take_store_refresh();
+        if !store_reads.is_empty() {
+            running &= effects(
+                store_reads,
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+        }
+        if std::mem::take(&mut state.update_check_requested) {
+            if let Some(version) = &options.test_update_version {
+                state.update_response(Ok(
+                    (version != env!("CARGO_PKG_VERSION")).then(|| version.clone())
+                ));
+            } else {
+                update_service.check();
+            }
+        }
+        for result in update_service.receiver.try_iter() {
+            state.update_response(result);
+        }
+        // Rebuild hit regions before input whenever inventory/layout changed.
+        if state.dirty {
+            scene = compose(&mut state, &assets, now);
+        }
+        let mut input_events: VecDeque<_> = queued_event
+            .take()
+            .into_iter()
+            .chain(std::iter::from_fn(|| sdl_events::poll(&mut events, webos)))
+            .map(|event| (event, false))
+            .collect();
+        if let Some(gamepads) = &mut gamepads {
+            if focused && visible && !scripted_input {
+                input_events.extend(
+                    gamepads
+                        .repeats(Instant::now())
+                        .into_iter()
+                        .map(|e| (e, true)),
+                );
+            } else {
+                gamepads.reset();
+            }
+        }
+        while let Some((event, controller_input)) = input_events.pop_front() {
+            if controller_input && !(focused && visible) {
+                continue;
+            }
+            if let Some(gamepads) = &mut gamepads {
+                // Disconnecting must cancel holds, never synthesize an OK release.
+                if matches!(event, Event::ControllerDeviceRemoved { .. }) {
+                    press = None;
+                    back_button.cancel();
+                    input_events.retain(|(_, controller)| !controller);
+                }
+                if let Some(translated) = gamepads.handle(
+                    &event,
+                    focused && visible && !scripted_input,
+                    Instant::now(),
+                ) {
+                    if !translated.is_empty() {
+                        // A physical release/direction change supersedes this frame's repeats.
+                        input_events.retain(|(_, controller)| !controller);
+                    }
+                    for event in translated.into_iter().rev() {
+                        input_events.push_front((event, true));
+                    }
+                    continue;
+                }
+                if matches!(
+                    event,
+                    Event::Window {
+                        win_event: WindowEvent::Hidden
+                            | WindowEvent::Minimized
+                            | WindowEvent::FocusLost,
+                        ..
+                    }
+                ) {
+                    gamepads.reset();
+                    input_events.retain(|(_, controller)| !controller);
+                }
+            }
+            // Window-entry pointer events can arrive after a slow first upload.
+            // Bounded scripted captures own input until their final frame; only
+            // their explicitly injected SDL clicks may alter pointer focus.
+            let script_owns_input = scripted_input
+                && (options.frames.is_some()
+                    || options.profile_frames.is_some()
+                    || !options.script.is_empty());
+            let external_input = match &event {
+                Event::MouseButtonDown { which, .. } | Event::MouseButtonUp { which, .. } => {
+                    *which != SCRIPT_POINTER
+                }
+                Event::MouseMotion { .. }
+                | Event::MouseWheel { .. }
+                | Event::KeyDown { .. }
+                | Event::KeyUp { .. }
+                | Event::TextEditing { .. }
+                | Event::TextInput { .. } => true,
+                _ => false,
+            };
+            if script_owns_input && external_input {
+                continue;
+            }
+            // As Home, these go to /tmp/luma-home.log and show whether a relaunch reached the
+            // compositor.
+            if options.webos_home
+                && let Event::Window { win_event, .. } = &event
+                && matches!(
+                    win_event,
+                    WindowEvent::Shown
+                        | WindowEvent::Hidden
+                        | WindowEvent::Minimized
+                        | WindowEvent::Restored
+                        | WindowEvent::FocusGained
+                        | WindowEvent::FocusLost
+                )
+            {
+                eprintln!("Luma window: {win_event:?}");
+            }
+            let mut pending = vec![];
+            // A key can precede FocusGained. Restore Home before marking the
+            // surface focused, otherwise the later window event skips recovery.
+            if !controller_input && matches!(event, Event::KeyDown { .. } | Event::KeyUp { .. }) {
+                if home_on_focus(&state, webos, focused) {
+                    pending.extend(state.return_home());
+                    pointer_motion.reset();
+                }
+                focused = true;
+                foreground.confirmed();
+            }
+            // Home build only: trace the key and the focus it moves from.
+            let focus_before = if options.webos_home
+                && matches!(event, Event::KeyDown { .. } | Event::KeyUp { .. })
+            {
+                trace_key(&event, focused, visible);
+                Some(state.focus.clone())
+            } else {
+                None
+            };
+            let before_input = Route::capture(&state);
+            let mut cue = None;
+            match event {
+                Event::Quit { .. } => running = false,
+                Event::User { type_, code, .. } if Some(type_) == lifecycle_event => {
+                    if code == 1 {
+                        press = None;
+                        back_button.cancel();
+                        pending = state.return_home();
+                        pointer_motion.reset();
+                        // A staged Home must come forward itself. If it does not, its
+                        // registration would leave the Home key dead: check below.
+                        if end_registration.is_some() {
+                            foreground.relaunched(Instant::now(), focused && visible);
+                        }
+                        // SAFETY: the window outlives the event loop.
+                        unsafe {
+                            sdl2::sys::SDL_RestoreWindow(window.raw());
+                            sdl2::sys::SDL_ShowWindow(window.raw());
+                            sdl2::sys::SDL_RaiseWindow(window.raw());
+                        }
+                        visible = true;
+                        state.dirty = true;
+                        pending.push(Effect::Refresh);
+                    } else if code == 2 {
+                        running = false;
+                    }
+                }
+                Event::Window {
+                    window_id,
+                    win_event,
+                    ..
+                } if window_id == window.id() => match win_event {
+                    WindowEvent::Hidden | WindowEvent::Minimized => {
+                        if matches!(
+                            state.overlay,
+                            Some(Overlay::WallpaperUpload | Overlay::TileEditor)
+                        ) {
+                            state.back();
+                        }
+                        wallpaper_service.set_active(false);
+                        tile_editor_service.set_active(false, &[]);
+                        visible = false;
+                        focused = false;
+                        pointer_motion.reset();
+                        press = None;
+                        back_button.cancel();
+                        if matches!(state.overlay, Some(Overlay::SystemKeyboard)) {
+                            pending = state.finish_text_input();
+                        }
+                        profile.pause();
+                    }
+                    WindowEvent::Leave => {
+                        state.hover = None;
+                        state.dirty = true;
+                    }
+                    WindowEvent::FocusLost => {
+                        pointer_motion.reset();
+                        if webos {
+                            if matches!(
+                                state.overlay,
+                                Some(Overlay::WallpaperUpload | Overlay::TileEditor)
+                            ) {
+                                state.back();
+                            }
+                            wallpaper_service.set_active(false);
+                            tile_editor_service.set_active(false, &[]);
+                        }
+                        focused = false;
+                        press = None;
+                        back_button.cancel();
+                    }
+                    WindowEvent::Shown | WindowEvent::Restored | WindowEvent::FocusGained => {
+                        visible = true;
+                        // Shown and Restored can come from SDL itself; only focus confirms.
+                        if matches!(win_event, WindowEvent::FocusGained) {
+                            if home_on_focus(&state, webos, focused) {
+                                // Some firmware only restores the SDL surface on Home,
+                                // without delivering a lifecycle relaunch or Home key.
+                                pending.extend(state.return_home());
+                                pointer_motion.reset();
+                            }
+                            focused = true;
+                            foreground.confirmed();
+                            // The TV's own menu may have changed Energy Saving while Luma was in the background.
+                            if webos {
+                                pending.push(Effect::EnergySavingRead);
+                            }
+                        }
+                        state.dirty = true;
+                        if webos
+                            && inventory_at.is_none_or(|at| at.elapsed() > Duration::from_secs(5))
+                        {
+                            pending.push(Effect::Refresh);
+                        }
+                    }
+                    WindowEvent::Resized(..)
+                    | WindowEvent::SizeChanged(..)
+                    | WindowEvent::Exposed => state.dirty = true,
+                    _ => {}
+                },
+                Event::TextInput { text, .. } => state.text(&text),
+                Event::TextEditing {
+                    text,
+                    start,
+                    length,
+                    ..
+                } if text.is_empty() && matches!(state.overlay, Some(Overlay::SystemKeyboard)) => {
+                    state.delete_surrounding_text(start, length);
+                }
+                Event::KeyDown {
+                    keycode: Some(key),
+                    repeat,
+                    ..
+                } => {
+                    let native_hold = webos && i32::from(key) == sdl_events::WEBOS_EXIT_KEYCODE;
+                    if !is_back(key, webos) && !native_hold {
+                        back_button.cancel();
+                    }
+                    match key {
+                        key if is_home(key, webos) => {
+                            if !repeat {
+                                eprintln!("Luma Home key: returning to Home tab");
+                                press = None;
+                                back_button.cancel();
+                                pending = state.return_home();
+                                pointer_motion.reset();
+                            }
+                        }
+                        _ if native_hold => {
+                            if !repeat && back_button.native_hold(Instant::now()) {
+                                press = None;
+                                pending = state.back_press(true);
+                                cue = Some(Cue::Select);
+                            }
+                        }
+                        key if is_back(key, webos) => {
+                            if !repeat {
+                                press = None;
+                                pending = back_button.key_down(&mut state, key, Instant::now());
+                                cue = Some(Cue::Back);
+                            }
+                        }
+                        Keycode::Up if !repeat || !state.recents_open() => {
+                            pending = state.direction(Direction::Up, &scene.controls);
+                            cue = Some(Cue::Navigate);
+                        }
+                        Keycode::Down => {
+                            pending = state.direction(Direction::Down, &scene.controls);
+                            cue = Some(Cue::Navigate);
+                        }
+                        Keycode::Left => {
+                            pending = state.direction(Direction::Left, &scene.controls);
+                            cue = Some(Cue::Navigate);
+                        }
+                        Keycode::Right => {
+                            pending = state.direction(Direction::Right, &scene.controls);
+                            cue = Some(Cue::Navigate);
+                        }
+                        Keycode::Return | Keycode::KpEnter
+                            if matches!(state.overlay, Some(Overlay::SystemKeyboard)) =>
+                        {
+                            press = None;
+                            pending = state.finish_text_input();
+                            cue = Some(Cue::Select);
+                        }
+                        Keycode::Return | Keycode::KpEnter if !repeat => {
+                            // Magic Remote may emit Return alongside the wheel
+                            // click; do not replace an in-flight pointer press.
+                            // If a pointer hold already opened options and mouse-up
+                            // was lost, drop it so D-pad OK is not stuck.
+                            if press.as_ref().is_some_and(|p| p.pointer && p.held) {
+                                press = None;
+                            }
+                            if !press.as_ref().is_some_and(|p| p.pointer) {
+                                press = Some(Press {
+                                    target: state.focus.clone(),
+                                    start: Instant::now(),
+                                    held: false,
+                                    pointer: false,
+                                    pointer_gap: None,
+                                });
+                            }
+                        }
+                        Keycode::Backspace if state.text_input_active() => state.delete(),
+                        Keycode::Backspace if !repeat => {
+                            press = None;
+                            pending = state.back();
+                            cue = Some(Cue::Back);
+                        }
+                        Keycode::Clear
+                            if matches!(state.overlay, Some(Overlay::SystemKeyboard)) =>
+                        {
+                            let length = state.editing_text().len() as i32;
+                            state.delete_surrounding_text(-length, length);
+                        }
+                        Keycode::M | Keycode::Menu if !repeat && state.overlay.is_none() => {
+                            press = None;
+                            state.options();
+                            cue = Some(Cue::Select);
+                        }
+                        Keycode::F5 if !repeat => pending.push(Effect::Reload),
+                        // The remote's red button toggles the recent apps overlay.
+                        _ if webos
+                            && i32::from(key) == sdl_events::WEBOS_RED_KEYCODE
+                            && !repeat =>
+                        {
+                            // Any open overlay, including the blue IPTV list, closes first.
+                            pending.extend(if state.overlay.is_some() || state.iptv_search.open {
+                                state.back()
+                            } else {
+                                state.open_recents()
+                            });
+                        }
+                        // The remote's blue button lists the IPTV titles Luma opened, to resume them.
+                        _ if webos
+                            && i32::from(key) == sdl_events::WEBOS_BLUE_KEYCODE
+                            && !repeat =>
+                        {
+                            // Blue toggles its list: a second press closes it.
+                            pending.extend(
+                                if state.iptv_search.open && state.iptv_search.recents {
+                                    state.back()
+                                } else {
+                                    state.request_iptv_recents()
+                                },
+                            );
+                        }
+                        // The remote's yellow button starts a random Live TV favourite from LG-IPTV.
+                        _ if webos
+                            && i32::from(key) == sdl_events::WEBOS_YELLOW_KEYCODE
+                            && !repeat =>
+                        {
+                            pending.extend(state.request_random_favourite());
+                        }
+                        // The green button is decided on release: a short press opens the favourites,
+                        // a press held for GreenButton::HOLD stars the focused title.
+                        _ if webos
+                            && i32::from(key) == sdl_events::WEBOS_GREEN_KEYCODE
+                            && !repeat =>
+                        {
+                            green_button.pressed = Some(Instant::now());
+                        }
+                        _ => {}
+                    }
+                }
+                Event::KeyUp {
+                    keycode: Some(key), ..
+                } if webos && i32::from(key) == sdl_events::WEBOS_GREEN_KEYCODE => {
+                    if let Some(start) = green_button.pressed.take() {
+                        let long = start.elapsed() >= GreenButton::HOLD;
+                        pending.extend(state.green_release(long));
+                        cue = Some(if long { Cue::Select } else { Cue::Back });
+                    }
+                }
+                Event::KeyUp {
+                    keycode: Some(key), ..
+                } if webos && i32::from(key) == sdl_events::WEBOS_EXIT_KEYCODE => {
+                    back_button.cancel();
+                }
+                Event::KeyUp {
+                    keycode: Some(key), ..
+                } if is_back(key, webos) => {
+                    if let Some(long) = back_button.release(key, Instant::now()) {
+                        pending = state.back_press(long);
+                        cue = Some(if long { Cue::Select } else { Cue::Back });
+                    }
+                }
+                Event::KeyUp {
+                    keycode: Some(Keycode::Return | Keycode::KpEnter),
+                    ..
+                } => {
+                    // Only consume a keyboard press; never steal a pointer click.
+                    if let Some(held) = Press::release(&mut press, false)
+                        && !held.held
+                        && held.target == state.focus
+                    {
+                        pending = state.activate();
+                        cue = Some(Cue::Select);
+                    }
+                }
+                Event::MouseMotion {
+                    x, y, xrel, yrel, ..
+                } if state.moving.is_none()
+                    && (!webos
+                        || (focused
+                            && visible
+                            && pointer_motion.accept(&state, x, y, xrel, yrel)))
+                    && pointer_motion_active(&state, xrel, yrel)
+                    && !matches!(state.overlay, Some(Overlay::SystemKeyboard)) =>
+                {
+                    let hovered = hit(&scene.controls, &window, x, y, &state);
+                    if let Some(target) = hovered.clone() {
+                        let changed = state.focus != target;
+                        state.pointer_focus(target);
+                        if changed {
+                            cue = Some(Cue::Navigate);
+                        }
+                    }
+                    if state.hover != hovered {
+                        state.hover = hovered.clone();
+                        state.dirty = true;
+                    }
+                    // Brief jitter gaps survive; other targets and sustained departures do not.
+                    if press
+                        .as_mut()
+                        .is_some_and(|p| !p.pointer_motion(hovered.as_ref(), Instant::now()))
+                    {
+                        press = None;
+                    }
+                }
+                Event::MouseButtonDown {
+                    mouse_btn, x, y, ..
+                } => {
+                    back_button.cancel();
+                    if let Some(target) = hit(&scene.controls, &window, x, y, &state)
+                        && state.moving.is_none()
+                    {
+                        if matches!(state.overlay, Some(Overlay::SystemKeyboard)) {
+                            pending = state.finish_text_input();
+                        }
+                        // Pointer-down must not normalize scroll and move the clicked control.
+                        state.pointer_focus(target);
+                        if mouse_btn == MouseButton::Right {
+                            state.options();
+                            cue = Some(Cue::Select);
+                            press = None;
+                        } else if mouse_btn == MouseButton::Left {
+                            press = Some(Press {
+                                target: state.focus.clone(),
+                                start: Instant::now(),
+                                held: false,
+                                pointer: true,
+                                pointer_gap: None,
+                            });
+                        }
+                    } else if mouse_btn == MouseButton::Left {
+                        press = None;
+                    }
+                }
+                Event::MouseButtonUp {
+                    mouse_btn: MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } => {
+                    if press.as_ref().is_some_and(|p| p.pointer) {
+                        if let Some(held) = Press::release(&mut press, true)
+                            && !held.held
+                            && !held.gap_expired(Instant::now())
+                            && hit(&scene.controls, &window, x, y, &state).as_ref()
+                                == Some(&held.target)
+                        {
+                            pending = state.activate();
+                            cue = Some(Cue::Select);
+                        }
+                    } else if press.is_none()
+                        && scene.modal.is_some_and(|rect| {
+                            pointer_position(&window, x, y)
+                                .is_some_and(|(x, y)| !rect.contains(x, y))
+                        })
+                    {
+                        pending = state.back();
+                        cue = Some(Cue::Back);
+                    }
+                }
+                Event::MouseWheel { x, y, .. } if state.recents_open() => {
+                    press = None;
+                    let delta = if x != 0 { x } else { -y };
+                    if delta != 0 {
+                        pending = state.recent_direction(if delta > 0 {
+                            Direction::Right
+                        } else {
+                            Direction::Left
+                        });
+                        cue = Some(Cue::Navigate);
+                    }
+                    state.pointer = false;
+                    state.dirty = true;
+                }
+                Event::MouseWheel {
+                    x,
+                    y,
+                    mouse_x,
+                    mouse_y,
+                    ..
+                } if state.overlay.is_none() => {
+                    if state.wheel_scroll(
+                        &scene.controls,
+                        pointer_position(&window, mouse_x, mouse_y),
+                        x,
+                        y,
+                    ) {
+                        press = None;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(focus_before) = focus_before {
+                home_log(&format!(
+                    "Luma key result: focus {focus_before:?} -> {:?}; effects {pending:?}; overlay_open={}",
+                    state.focus,
+                    state.overlay.is_some()
+                ));
+            }
+            feedback.sync(state.preferences.ui_sounds, focused && visible);
+            if state.preferences.ui_sounds
+                && focused
+                && visible
+                && !scripted_input
+                && let Some(cue) = before_input.cue(cue, &state, !pending.is_empty())
+            {
+                feedback.play(&sdl, cue);
+            }
+            running &= effects(
+                pending,
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+            wallpaper_service
+                .set_active(running && wallpaper_upload_active(&state, webos, focused, visible));
+            tile_editor_service.set_active(
+                running && focused && visible && matches!(state.overlay, Some(Overlay::TileEditor)),
+                &state.preferences.custom_tiles,
+            );
+            if press
+                .as_ref()
+                .is_some_and(|p| !p.held && p.target != state.focus)
+            {
+                press = None;
+            }
+            let pressed = press.as_ref().filter(|p| !p.held).map(|p| p.target.clone());
+            if state.pressed != pressed {
+                state.pressed = pressed;
+                state.dirty = true;
+            }
+            // SDL may deliver several navigation events in a single poll.
+            if state.dirty {
+                scene = compose(&mut state, &assets, now);
+            }
+        }
+        if back_button.held(Instant::now()) {
+            press = None;
+            let pending = state.back_press(true);
+            if state.preferences.ui_sounds && focused && visible && !scripted_input {
+                feedback.play(&sdl, Cue::Select);
+            }
+            running &= effects(
+                pending,
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+        }
+        let press_now = Instant::now();
+        if press.as_ref().is_some_and(|p| p.gap_expired(press_now)) {
+            press = None;
+            state.pressed = None;
+            state.dirty = true;
+        }
+        if let Some(held) = &mut press
+            && held.hold_ready(press_now)
+        {
+            held.held = true;
+            state.pressed = None;
+            let before_hold = Route::capture(&state);
+            state.hold();
+            if state.preferences.ui_sounds
+                && focused
+                && visible
+                && !scripted_input
+                && before_hold
+                    .cue(Some(Cue::Navigate), &state, false)
+                    .is_some()
+            {
+                feedback.play(&sdl, Cue::Select);
+            }
+        }
+        if !state.loading
+            && frame.is_multiple_of(3)
+            && !options.script.front().is_some_and(|action| {
+                (action == "await-search" && state.weather.searching)
+                    || (action == "await-weather"
+                        && (state.weather.fetching()
+                            || state.extra_weather.iter().any(weather::Weather::fetching)))
+                    || (action == "await-recents" && state.recents.pending.is_some())
+                    || (action == "await-upload"
+                        && matches!(state.overlay, Some(Overlay::WallpaperUpload))
+                        && state.wallpaper_upload.is_none())
+                    || (action == "await-tile-editor"
+                        && matches!(state.overlay, Some(Overlay::TileEditor))
+                        && state.tile_editor.is_none())
+            })
+            && let Some(action) = options.script.pop_front()
+        {
+            if let Some(position) = action.strip_prefix("click:") {
+                scripted_click(&sdl, &window, position)?;
+            } else if action == "prewarm" {
+                prewarm = vec![state::Page::Settings, state::Page::Apps];
+            } else {
+                let pending = script(&action, &mut state, &scene.controls)?;
+                running &= effects(
+                    pending,
+                    &mut state,
+                    &platform,
+                    &preferences_path,
+                    &weather_service,
+                    &wallpaper_service,
+                    &webhook_service,
+                    &updates,
+                );
+            }
+        }
+        wallpaper_service
+            .set_active(running && wallpaper_upload_active(&state, webos, focused, visible));
+        tile_editor_service.set_active(
+            running && focused && visible && matches!(state.overlay, Some(Overlay::TileEditor)),
+            &state.preferences.custom_tiles,
+        );
+        // state.loading stays set meanwhile, so focus/relaunch refreshes do not add requests.
+        if inventory_retry.is_some_and(|at| Instant::now() >= at) {
+            inventory_retry = None;
+            platform.send(Request::Refresh);
+        }
+        // Process queued pointer-down/up events first: keep their displayed hit targets
+        // stable until release, even if an input reply arrived in the same event-loop turn.
+        let inputs_active =
+            input_refresh_active(&state, webos, focused, visible) && press.is_none();
+        if platform.take_input_changed() {
+            input_refresh.invalidate(Instant::now());
+        }
+        if let Some(inputs) = input_refresh.take_pending(inputs_active) {
+            state.set_inputs(inputs);
+        }
+        if input_refresh.due(Instant::now(), inputs_active) {
+            platform.send(Request::RefreshInputs);
+        }
+        weather_tick(
+            &mut state,
+            &weather_service,
+            &mut extra_weather_services,
+            visible,
+        );
+        state.dirty |= state.markets.tick(
+            &market_service,
+            &state.preferences,
+            state.page,
+            visible,
+            OffsetDateTime::now_utc().unix_timestamp(),
+        );
+        // SDL-webOS disables text input when its own panel is dismissed, even
+        // if it did not forward a Back/Return key to the application.
+        if text_active && matches!(state.overlay, Some(Overlay::SystemKeyboard)) {
+            if video.text_input().is_active() {
+                text_seen_active = true;
+            } else if text_seen_active {
+                press = None;
+                let pending = state.finish_text_input();
+                running &= effects(
+                    pending,
+                    &mut state,
+                    &platform,
+                    &preferences_path,
+                    &weather_service,
+                    &wallpaper_service,
+                    &webhook_service,
+                    &updates,
+                );
+            } else {
+                // SDL-webOS never reported the system keyboard active, so no key or text
+                // event can reach the field. Use Luma's remote-navigable keyboard instead.
+                press = None;
+                state.open_custom_keyboard();
+            }
+        }
+        let keyboard = match state.overlay {
+            Some(Overlay::SystemKeyboard) => true,
+            // Starting SDL text input on the TV brings up the LG keyboard, so Luma's own
+            // keyboard on webOS must not start it.
+            Some(Overlay::Keyboard) if webos => false,
+            _ => state.text_input_active(),
+        };
+        if keyboard != text_active {
+            if keyboard {
+                video.text_input().start();
+            } else {
+                video.text_input().stop();
+                text_seen_active = false;
+            }
+            text_active = keyboard;
+        }
+        let final_frame = options.frames.is_some_and(|limit| frame + 1 >= limit)
+            || (visible
+                && options
+                    .profile_frames
+                    .is_some_and(|limit| presented + 1 >= limit));
+        if ((state.dirty || options.profile_frames.is_some()) && visible) || final_frame {
+            let compose_started = Instant::now();
+            scene = compose(&mut state, &assets, now);
+            let compose_ms = compose_started.elapsed().as_secs_f64() * 1000.;
+            let (width, height) = window.drawable_size();
+            if width > 0 && height > 0 {
+                if final_frame && let Some(path) = &options.screenshot {
+                    captured = Some(renderer.capture(
+                        &scene.draw,
+                        path,
+                        options.capture_size.unwrap_or(Size::HD),
+                    )?);
+                }
+                let damage = partial.as_ref().and_then(|partial| {
+                    if last_drawable != Some(Size::new(width, height)) {
+                        damage_tracker.reset();
+                    }
+                    let clip_padding = 2. * (1920. / width as f32).max(1080. / height as f32);
+                    damage_tracker.compare(&scene.draw, clip_padding, |draw| {
+                        if renderer.stats().target == Size::new(width, height) {
+                            renderer.damage_bounds(draw)
+                        } else {
+                            damage::bounds(draw)
+                        }
+                    });
+                    // A capture drew this frame already; keep its window frame whole.
+                    if captured.is_some() && final_frame {
+                        return None;
+                    }
+                    let damage = damage_tracker
+                        .damage(partial.buffer_age())
+                        .map(|rect| renderer::Renderer::damage_pixels(rect, width, height));
+                    if let Some(pixels) = damage {
+                        partial.set_damage(pixels);
+                    }
+                    damage
+                });
+                renderer.render(&scene.draw, width, height, damage);
+                redrawn_total += renderer.stats().redrawn_fraction;
+                if verify_damage {
+                    // Full frames give the baseline difference of the two drawing paths.
+                    let report = if damage.is_some() {
+                        &mut damage_report
+                    } else {
+                        &mut full_report
+                    };
+                    let save = (damage.is_some() && report.1 == 0)
+                        .then(|| std::path::Path::new("/tmp/luma-damage-check"));
+                    let (differing, largest) =
+                        renderer.verify_window(&scene.draw, width, height, save);
+                    report.0 += 1;
+                    if differing > 0 {
+                        report.1 += 1;
+                        if damage.is_some() {
+                            eprintln!(
+                                "Luma damage check: frame {presented}: {differing} pixels differ (max {largest})"
+                            );
+                        }
+                    }
+                    report.2 = report.2.max(differing);
+                    report.3 = report.3.max(largest);
+                }
+                let finish_ms = if profile_finish {
+                    let started = Instant::now();
+                    unsafe { gl::Finish() };
+                    started.elapsed().as_secs_f64() * 1000.
+                } else {
+                    0.
+                };
+                let swap_started = Instant::now();
+                window.gl_swap_window();
+                let swap_ms = swap_started.elapsed().as_secs_f64() * 1000.;
+                if presented == 0 {
+                    first_frame_stats = Some(renderer.stats().clone());
+                    startup_stage("first frame");
+                    if webos {
+                        let stats = renderer.stats();
+                        eprintln!(
+                            "Luma startup: glass {:.1} ms, {} prepared loads, {} runtime filters",
+                            stats.glass_prepare_ms,
+                            stats.glass_precomputed_loads,
+                            stats.glass_runtime_prepares,
+                        );
+                        eprintln!(
+                            "Luma vector text: {} glyphs, {} text runs, {} KiB glyph geometry, {} KiB GPU text",
+                            stats.cached_glyphs,
+                            stats.cached_text_runs,
+                            stats.glyph_geometry_bytes / 1024,
+                            stats.text_geometry_bytes / 1024,
+                        );
+                    }
+                }
+                presented += 1;
+                if startup_inventory_reported
+                    && state.error.is_none()
+                    && first_ready_frame_stats.is_none()
+                {
+                    startup_stage("apps ready frame");
+                    preload::finish();
+                    // LUMA_IDLE_PREPARE=0 turns idle preparation off, for comparisons.
+                    drawer_artwork_due =
+                        webos && std::env::var("LUMA_IDLE_PREPARE").as_deref() != Ok("0");
+                    first_ready_frame_stats = Some(renderer.stats().clone());
+                }
+                if options.profile_frames.is_some() {
+                    profile.record(
+                        Instant::now(),
+                        renderer.stats().cpu_submission_ms,
+                        final_frame && options.screenshot.is_some(),
+                        diagnostics::Frame {
+                            interval_ms: 0.,
+                            compose_ms,
+                            render_ms: renderer.stats().cpu_submission_ms,
+                            swap_ms,
+                            finish_ms,
+                            redrawn: renderer.stats().redrawn_fraction,
+                            glyph_ms: renderer.stats().glyph_ms,
+                            vector_ms: renderer.stats().vector_load_ms,
+                            image_ms: renderer.stats().image_load_ms,
+                        },
+                    );
+                }
+                let drawable = Size::new(width, height);
+                if last_drawable != Some(drawable) {
+                    if options.diagnostics.is_some() || options.resolution.is_some() {
+                        eprintln!(
+                            "Luma drawable: {}x{}, density {:.3}x, 4K buffer: {}",
+                            width,
+                            height,
+                            drawable.scale(),
+                            drawable.is_4k()
+                        );
+                    }
+                    last_drawable = Some(drawable);
+                }
+                if partial.is_some() {
+                    damage_tracker.remember(std::mem::take(&mut scene.draw));
+                }
+            }
+            state.dirty = false;
+        }
+        frame += 1;
+        if final_frame {
+            running = false;
+        }
+        if foreground.failed(Instant::now())
+            && let Some(end_registration) = &end_registration
+        {
+            // Fall back to the restart sam does for an unregistered Home: remember that and
+            // end the registration, which quits Luma so sam starts it afresh.
+            eprintln!(
+                "Luma lifecycle: a relaunch did not bring Luma to the front; creating {}",
+                platform::HOME_LIFECYCLE_OFF
+            );
+            if let Err(error) = platform::disable_home_lifecycle(
+                std::path::Path::new(platform::HOME_LIFECYCLE_OFF),
+                env!("CARGO_PKG_VERSION"),
+            ) {
+                eprintln!("Luma lifecycle: {error}");
+            }
+            end_registration();
+        }
+        // Shadow textures seen in recent frames are prepared between them, never inside one.
+        let idle = visible && !state.animating();
+        if idle && let Some(key) = renderer.prepare_idle() {
+            damage_tracker.refresh_shadows(
+                |draw| renderer.shadow_key(draw) == Some(key),
+                damage::bounds,
+            );
+        }
+        if std::mem::take(&mut drawer_artwork_due) {
+            let page = std::mem::replace(&mut state.page, state::Page::Apps);
+            let visibility = std::mem::replace(&mut state.drawer_visibility, 1.);
+            let section = state.section;
+            let subpage = state.subpage.take();
+            let focus = state.focus.clone();
+            let scroll = state.scroll;
+            let mut views = view::scene(&state, &assets, now).draw;
+            let menu = view::options_menu_draws(&state, &assets);
+            views.extend(menu.iter().cloned());
+            // Each Settings section as the sidebar opens it.
+            state.page = state::Page::Settings;
+            state.drawer_visibility = 0.;
+            state.scroll = 0.;
+            for section in state::SETTINGS_ORDER {
+                state.section = section;
+                state.focus = state::Target::Sidebar(section);
+                views.extend(view::scene(&state, &assets, now).draw);
+            }
+            // Then each subpage's labels as it first opens. Only labels: their images and
+            // logos would compete with the drawer's for the texture budget.
+            let mut subpage_labels = Vec::new();
+            for (section, subpage) in idle_subpages(&state) {
+                state.section = section;
+                state.subpage = Some(subpage);
+                state.focus = state::Target::Sidebar(section);
+                subpage_labels.extend(
+                    view::scene(&state, &assets, now)
+                        .draw
+                        .into_iter()
+                        .filter(|draw| matches!(draw, renderer::Draw::Text(..))),
+                );
+            }
+            state.subpage = None;
+            state.page = page;
+            state.drawer_visibility = visibility;
+            state.section = section;
+            state.subpage = subpage;
+            state.focus = focus;
+            state.scroll = scroll;
+            idle_text = view::initial_drawer_labels(&state, &assets).into();
+            idle_text.extend(
+                menu.into_iter()
+                    .filter(|draw| matches!(draw, renderer::Draw::Text(..)))
+                    .chain(
+                        views
+                            .iter()
+                            .filter(|draw| matches!(draw, renderer::Draw::Text(..)))
+                            .cloned(),
+                    )
+                    .chain(subpage_labels),
+            );
+            let paths: Vec<String> = views
+                .iter()
+                .filter_map(|draw| match draw {
+                    renderer::Draw::Image(path, ..) | renderer::Draw::TintedImage(path, ..)
+                        if !path.ends_with(".lvec") && !renderer.has_image(path) =>
+                    {
+                        Some(path.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !paths.is_empty() {
+                drawer_artwork = Some(preload::decode_in_background(paths));
+            }
+            drawer_vectors = views
+                .iter()
+                .filter_map(|draw| match draw {
+                    renderer::Draw::Image(path, ..) | renderer::Draw::TintedImage(path, ..)
+                        if path.ends_with(".lvec") =>
+                    {
+                        Some(path.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            // Taken from the end: the drawer's logos first, then each Settings section's.
+            drawer_vectors.reverse();
+        }
+        // A few milliseconds of preparation per idle pass, so a key press never waits long.
+        if idle {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_millis(4) {
+                if let Some(handle) = decoded_icons.pop_front() {
+                    if let Some(icon) = handle.upgrade() {
+                        renderer.prepare_app_image(&icon);
+                    }
+                    continue;
+                }
+                let image = match &drawer_artwork {
+                    Some(receiver) => match receiver.try_recv() {
+                        Ok(image) => Some(image),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            drawer_artwork = None;
+                            None
+                        }
+                    },
+                    None => None,
+                };
+                if let Some((path, image)) = image {
+                    renderer.adopt_image(path, image);
+                } else if let Some(path) = drawer_vectors.pop() {
+                    // Logos load on this thread: they become GL buffers.
+                    renderer.preload_vector(&path);
+                } else if !idle_text.is_empty() && !renderer.text_cache_has_room() {
+                    // Further labels would evict the drawer's and sections' prepared ones.
+                    idle_text.clear();
+                } else if let Some(label) = idle_text.pop_front() {
+                    let (width, height) = window.drawable_size();
+                    renderer.prepare(std::slice::from_ref(&label), width, height);
+                } else {
+                    break;
+                }
+            }
+        }
+        // Diagnostic scripts can opt into synchronous first-use preparation.
+        // Normal startup, inventory refreshes and relaunches never queue it.
+        while let Some(page) = next_prewarm(&mut prewarm, &state, visible) {
+            if page != state.page {
+                let started = Instant::now();
+                let current = std::mem::replace(&mut state.page, page);
+                let hidden = view::scene(&state, &assets, now);
+                state.page = current;
+                let (width, height) = window.drawable_size();
+                renderer.prepare(&hidden.draw, width, height);
+                if webos {
+                    eprintln!(
+                        "Luma prewarm: {page:?} in {} ms",
+                        started.elapsed().as_millis()
+                    );
+                }
+            }
+        }
+        // Block until input instead of polling at frame rate on idle screens.
+        // VSync normally paces animation. Software/headless drivers may reject
+        // it, so keep those loops paced too instead of exhausting scripted frame
+        // budgets before wall-clock animations can finish.
+        let timeout = if !visible {
+            250
+        } else if state.animating() || options.profile_frames.is_some() {
+            animation_wait(vsync, frame_started.elapsed())
+        } else if press.is_some()
+            || back_button.press.is_some()
+            || options.frames.is_some()
+            || assets.artwork.pending()
+        {
+            8
+        } else if !decoded_icons.is_empty()
+            || drawer_artwork.is_some()
+            || !drawer_vectors.is_empty()
+            || !idle_text.is_empty()
+        {
+            16
+        } else if !prewarm.is_empty() {
+            500
+        } else {
+            100
+        };
+        queued_event = sdl_events::wait(&mut events, timeout, webos);
+    }
+    if text_active {
+        video.text_input().stop();
+    }
+    if !options.script.is_empty() {
+        return Err("Frame budget ended before the input script completed".into());
+    }
+    if let Some(path) = options.dump {
+        let state = serde_json::json!({ "page": state.page, "focus": state.focus, "query": state.query,
+            "filter": state.filter, "preferences": state.preferences, "apps": state.apps().iter().map(|a| &a.id).collect::<Vec<_>>(),
+            "update_status": state.update_status, "available_update": state.available_update,
+            "error": state.error, "scroll": state.scroll, "home_scroll": state.home_scroll, "subpage": state.subpage, "modal": state.overlay.is_some(), "weather": state.weather,
+            "inventory": state.inventory.apps,
+            "recents": state.recents.entries, "recents_pending": state.recents.pending, "recents_error": state.recents.error, "recents_visibility": state.recents.visibility,
+            "ui_text": (if partial.is_some() { damage_tracker.previous() } else { &scene.draw }).iter().filter_map(|draw| match draw { renderer::Draw::Text(value, ..) => Some(value), _ => None }).collect::<Vec<_>>() });
+        std::fs::write(
+            path,
+            serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(path) = options.diagnostics {
+        let (width, height) = window.size();
+        let (dw, dh) = window.drawable_size();
+        let display_mode = window.display_index().ok().and_then(|index| video.current_display_mode(index).ok())
+            .map(|mode| serde_json::json!({ "width": mode.w, "height": mode.h, "refresh_hz": mode.refresh_rate }));
+        let report = serde_json::json!({
+            "logical_layout": Size::HD, "requested_window": requested,
+            "window": Size::new(width, height), "drawable": Size::new(dw, dh),
+            "display_mode": display_mode,
+            "drawable_is_4k": Size::new(dw, dh).is_4k(), "presented_frames": presented,
+            "graphics": renderer.info, "last_presented": renderer.stats(), "capture": captured,
+            "text_rendering": text_config,
+            "startup": { "stages_ms": startup_stages, "first_frame": first_frame_stats,
+                "first_ready_frame": first_ready_frame_stats },
+            "profile": options.profile_frames.map(|_| profile.summary()),
+            "partial_redraw": partial.as_ref().map(egl_damage::PartialUpdate::describe),
+            "redrawn_fraction_mean": redrawn_total / presented.max(1) as f64,
+            "damage_verify": verify_damage.then(|| serde_json::json!({
+                "verified_frames": damage_report.0, "mismatched_frames": damage_report.1,
+                "worst_pixels": damage_report.2, "largest_difference": damage_report.3,
+                "full_frames": full_report.0, "full_mismatched": full_report.1,
+                "full_worst_pixels": full_report.2, "full_largest_difference": full_report.3,
+            })),
+        });
+        std::fs::write(
+            path,
+            serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn pointer_position(window: &sdl2::video::Window, x: i32, y: i32) -> Option<(f32, f32)> {
+    let (width, height) = window.size();
+    let scale = (width as f32 / 1920.).min(height as f32 / 1080.);
+    if scale <= 0. {
+        return None;
+    }
+    Some((
+        (x as f32 - (width as f32 - 1920. * scale) / 2.) / scale,
+        (y as f32 - (height as f32 - 1080. * scale) / 2.) / scale,
+    ))
+}
+
+fn hit(
+    controls: &[state::Control],
+    window: &sdl2::video::Window,
+    x: i32,
+    y: i32,
+    state: &State,
+) -> Option<Target> {
+    let (x, y) = pointer_position(window, x, y)?;
+    state.hit_test(controls, x, y)
+}
+
+/// Every Settings subpage with the section it opens from, for idle preparation.
+fn idle_subpages(state: &state::State) -> Vec<(usize, state::Subpage)> {
+    use state::Subpage::*;
+    use state::{INPUTS_SECTION, SYSTEM_SECTION, WIDGETS_SECTION};
+    let mut list: Vec<(usize, state::Subpage)> = [
+        Clock,
+        ClockFormat,
+        TimeFormat,
+        Language,
+        AppDrawer,
+        AppSorting,
+        AppDrawerStyle,
+        RecentApps,
+    ]
+    .into_iter()
+    .map(|subpage| (0, subpage))
+    .collect();
+    list.push((SYSTEM_SECTION, TextRendering));
+    list.extend(
+        [
+            Greeting,
+            DateFormat,
+            Weather,
+            Shortcuts,
+            WeatherLocation,
+            Temperature,
+            WeatherStyle,
+        ]
+        .map(|subpage| (WIDGETS_SECTION, subpage)),
+    );
+    for widget in state.preferences.widgets() {
+        if matches!(
+            widget.kind(),
+            model::HomeWidget::Crypto | model::HomeWidget::Stocks
+        ) {
+            list.push((WIDGETS_SECTION, Market(widget)));
+        }
+    }
+    for input in &state.inventory.inputs {
+        list.push((INPUTS_SECTION, Input(input.id.clone())));
+        list.push((INPUTS_SECTION, InputIcons(input.id.clone())));
+    }
+    list
+}

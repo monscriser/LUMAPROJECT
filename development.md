@@ -1,0 +1,1588 @@
+# Luma development
+
+## Layout
+
+```text
+Cargo.toml / Cargo.lock       Rust workspace and pinned dependencies
+src/                         Rust launcher, platform adapter and GLES2 shaders
+assets/                      Editable SVGs, fonts, wallpapers, translations and artwork metadata
+vector-geometry/             Shared fill tessellation and vector boundary coverage
+tools/vector-assets/         Host-only SVG compiler
+tools/                       Asset preparation, SDK/runtime setup, packaging and release feed
+tests/                       Desktop rendering and mocked HTTP smoke scripts
+tv/autostart.sh              Optional cold-boot launch hook
+tv/home.sh / luma-helper         Optional root-only native Home integration
+dist/                        Generated ARM IPK, checksum and Homebrew feed
+.build/                      Generated assets, SDK/runtime caches and rendering diagnostics
+```
+
+The launcher is rendered natively, without React, JSX, Vite or a browser runtime. Node/pnpm
+remain build/deployment tools for Sharp, the webOS CLI and formatting/linting. The installed app
+is the Rust executable `luma`, with app ID `com.monsluma`. The companion pages in
+`assets/wallpaper-upload/` and `assets/tile-editor/` are plain HTML/CSS/JavaScript, embedded in the
+native executable and served temporarily to the owner's phone or computer; they do not render the
+TV interface.
+
+## Toolchain and commands
+
+```sh
+nix develop
+pnpm install --frozen-lockfile
+pnpm assets
+pnpm dev
+```
+
+The flake supplies Rust 1.93, Cargo/rustfmt/Clippy, Node.js 24, pnpm 10.34.5, SDL2, pkg-config,
+woff2, Python/fontTools, CMake and Git. Linux includes Mesa and Xvfb. Supported Nix hosts are
+Apple Silicon macOS and ARM64/x86-64 Linux. Without Nix, supply those tools and Rust 1.88+,
+including `armv7-unknown-linux-gnueabi` for TV builds. No browser installation is needed.
+
+| Command                   | Purpose                                                    |
+| ------------------------- | ---------------------------------------------------------- |
+| `pnpm dev [--options]`    | Run the desktop preview                                    |
+| `pnpm assets [--4k]`      | Prepare fonts, vector artwork and raster backgrounds       |
+| `pnpm screenshots`        | Capture native Home, Apps, General and Inputs into `docs/` |
+| `pnpm assets:vector`      | Recompile bundled SVG icon/logo meshes                     |
+| `pnpm assets:fonts`       | Restore checksum-pinned Noto font source if needed         |
+| `pnpm sdk`                | Download/relocate a pinned host webOS SDK                  |
+| `pnpm runtime`            | Prepare checksum-pinned SDL-webOS                          |
+| `pnpm build`              | Release ARM cross-build using `WEBOS_NDK`                  |
+| `pnpm run package`        | Assets, cross-build, IPK verification and Homebrew feed    |
+| `pnpm deploy --device tv` | Build/install/launch through an ares device profile        |
+| `pnpm check`              | Oxlint and workspace Clippy, without executing tests       |
+| `pnpm format:check`       | Rust and tooling/document formatting checks                |
+| `pnpm test`               | Release-tooling and Rust workspace unit tests              |
+| `pnpm test:icons`         | Mocked runtime icon reads and bundled vector checks        |
+| `pnpm test:smoke`         | Desktop rendering, mocked weather and localization checks  |
+| `pnpm changeset`          | Add a release note and requested version bump to a PR      |
+| `pnpm version:check`      | Check synchronized app release versions                    |
+
+The TV target is ARMv7 **soft-float calling convention**, `gnueabi`, not `gnueabihf`. Codegen
+uses the NDK's Cortex-A9/VFP baseline with NEON disabled for Rust code. Hardware floating point
+is enabled without changing the calling convention; the pinned compiler emits unstable-feature
+warnings for those target switches. `src/webos-compat.rs` implements `getauxval` for the SDK's
+older libc by reading real kernel auxiliary values, used by Rust startup and TLS CPU detection.
+
+The NDK's SDL is a link-time stub with Wayland disabled. `tools/webos-runtime.mjs` instead pins
+SDL-webOS `release-2.30.12-webos.5`, standard SDL ABI, with archive/library SHA-256 verification.
+It is linked and packaged with runtime name `libSDL2-2.0.so.0`, loaded from `$ORIGIN/lib`.
+Desktop pkg-config paths are isolated from the ARM build. `WEBOS_NATIVE_LIBS` can point to
+explicitly selected ARM webOS shared libraries; SDL overrides must have a real webOS/Wayland
+backend. Avoid copying the whole SDK library directory or the TV's graphics drivers/libc.
+
+### Release binary size
+
+Release builds use full link-time optimization, one codegen unit and stripped symbols.
+The default speed-oriented optimization level is retained for rendering, image processing
+and on-demand glyph tessellation. Full LTO can increase release link time and memory use.
+Panic unwinding is retained because Luna subscription callbacks recover from handler panics.
+
+The runtime font parser enables only `std` and `variable-fonts`. Character maps, metrics,
+legacy `kern` tables and glyph outlines remain available, including variable-font outlines.
+The renderer does not use glyph names or the optional OpenType/Apple shaping tables.
+
+Compare sizes using the same pinned toolchain, target, features and build environment on
+both revisions. For TV measurements, run `pnpm build` with `WEBOS_NDK` set, then measure
+`target/armv7-unknown-linux-gnueabi/release/luma` and its siblings `luma-helper` and `luma-early` in bytes.
+Desktop measurements use `cargo build --locked --release --package luma --package luma-tv-helper`
+and `target/release/`. Desktop results do not establish TV size or performance.
+
+## Controls and navigation
+
+Left/right navigation wraps between the first and last visible app in the favorites dock
+(on Home and in the drawer) and the app drawer grid. This is always enabled, with no preference.
+Drawer navigation still crosses row boundaries in list order; Up/Down keeps its six-column
+behavior. App management and favorite reordering retain their existing non-wrapping behavior.
+
+Focused settings rows, sidebar pills and corner-menu actions retain bright glass with dark
+labels/icons. Text tint is applied in the fragment shader, separately from glyph coverage.
+Desktop GL/GLES checks do not replace webOS hardware verification of label contrast.
+
+For #350, the source already requested dark text on bright actions while TV photos
+showed faint labels beside correctly dark icons. Applying the per-draw text tint in
+the fragment stage avoids the constant-color varying path, but this is a candidate
+driver workaround, not a confirmed diagnosis. Before merging, verify focused and
+unfocused settings rows/sidebar pills, both clock-menu actions, and the wallpaper
+selection action on the affected webOS 25 TV. Check both MSAA and Analytic text modes,
+including moving focus away and back so cached glyph geometry is exercised.
+
+SDL-mapped game controllers (including PS5 DualSense when recognized by the TV's SDL
+backend) use D-pad or left stick to navigate, Cross / A for OK, Circle / B for Back,
+and Options / Start for the context menu. Holding OK or Back uses the same behavior
+as the remote. Controllers connected before startup and hot-plugged controllers are
+opened automatically. Input is ignored while Luma is unfocused or hidden; disconnecting
+cancels pending holds. USB/Bluetooth availability depends on the TV firmware and SDL
+backend; verify both on hardware before claiming support for a specific TV.
+
+General orders Clock, Language, UI sounds, App drawer, Recent apps and Reduced motion.
+App drawer uses distinct layout and text-field icons for Style and App names. System's
+Attributions action uses a copyright icon without a trailing chevron.
+
+Home returns select the first favorite, including TV focus restoration from Home or the drawer
+without a lifecycle relaunch. Focus-only restoration preserves settings and overlays. Stationary
+SDL mouse-motion notifications do not replace remote focus. On webOS, the first pointer-position
+report after startup or a Home return establishes a baseline, even if SDL supplies a nonzero
+relative delta. Hover is also suppressed for 750 ms during the foreground handoff while position
+tracking continues; remote navigation and explicit pointer clicks remain immediate. Afterward,
+only fresh position changes can replace remote focus. Remote keys arriving
+before the window-focus event also trigger Home recovery. Verify
+returning from an app and an HDMI input, and dismissing the system keyboard, on a TV.
+
+General → App drawer → App names is off by default, preserving the compact, unlabeled drawer.
+When enabled, the app drawer shows a centered, single-line name beneath the focused grid card
+in both styles, with wider row spacing and scroll padding for the name. Long names are ellipsized
+to the card width. Favorites, Home previews and app-management cards stay unlabeled; labels do not
+change card sizes or hit regions. The preference is stored as `show_drawer_app_names`.
+
+### Market price widgets
+
+`crypto` and `stocks` preferences hold `enabled`, `symbol`, `currency`, and `position`.
+Both default off and occupy 1×1 cells. The existing add/configure/move/remove workflow
+supports them, and Reset restores the original Greeting/Weather membership without
+discarding configured symbols. Crypto quote currency is selectable; Stocks uses the
+provider's listing currency, preserving minor-unit currency codes such as `GBp`.
+Stocks also accepts Yahoo Finance index symbols such as `^GSPC` (S&P 500).
+Symbol fields show the live draft while the TV keyboard is open.
+
+Additional instances persist in `extra_crypto`, `extra_stocks`, and `extra_weather`,
+with stable per-type indices and independent settings, positions and request generations.
+Legacy primary preferences remain compatible. Weather instances have separate workers and
+cache files; market instances share one bounded worker. Reset disables extra instances
+without discarding their configuration. Placement and resizing account for every instance.
+Move mode uses the same preview geometry as browsing, with non-interactive instructions above:
+arrows to move, OK to confirm and a backspace icon for Back to cancel.
+Unconfigured prices show “Not set” and “Configure in Settings”; market settings use a compact
+provider info card instead of an unstructured description block.
+
+`src/markets.rs` owns a bounded HTTP worker and per-widget request generations. Prices
+come from Coinbase's unauthenticated spot-price endpoint and Yahoo Finance's unofficial
+public chart endpoint. No API credentials are used. Requests use fixed HTTPS origins,
+no proxy or redirects, an eight-second deadline, and a 64 KiB reply limit. Symbols are
+strictly validated before URL construction, and quote identity, units, finite positive
+prices, and timestamps are validated before rendering. Crypto fetches the previous UTC
+day's historic spot price within the same eight-second job budget for daily comparison.
+Stocks use `chartPreviousClose` with `previousClose` as a fallback. Invalid/missing
+baselines never produce fabricated zero changes. Direction arrows and signed percentages
+use green/red, with rounded zeroes remaining neutral.
+Refresh is five minutes while Home is visible. Relative ages use the original quote time
+and advance through minutes, hours and days, rather than resetting when stock data refreshes.
+Failed refreshes show the last in-memory quote with its age and
+an explicit warning. There is no persistent price cache or trading capability.
+
+Scripts, fixed-time captures, and frame-limited previews disable public market requests.
+`--market-test-server http://127.0.0.1:PORT` enables loopback-only mock requests on desktop
+and is rejected on TV. `xvfb-run -a pnpm test:markets` checks both widgets, editing,
+currency, persistence, delayed timestamps, failures, bounded replies and redirect refusal.
+CI runs this as its own isolated smoke suite. Tests never call public market feeds.
+
+`greeting_name` is a locally saved, trimmed, control-free name limited to 40 characters.
+Greeting settings reuse the native/desktop keyboard paths and commit typed replacements on
+Done, Back, keyboard dismissal or a system Home return. An empty edit preserves the old name;
+Clear name explicitly removes it. Existing saved names are restored. The midnight-to-5am
+translation remains a greeting, not a loading message.
+
+`weather_small` defaults to false. When enabled, Weather uses a true 1×1 footprint
+for rendering, placement, collision checks and sanitization. The size toggle preserves
+the city, unit, cache and saved large-widget style. Expanding relocates Weather only
+when its current anchor cannot fit the 2×2 footprint.
+Weather's widget popup also exposes Size with the current dimensions. Resizing keeps
+the popup attached to the saved anchor, including when shrinking from a non-anchor
+cell or relocating an expanded widget at a grid edge. Greeting has no size action.
+
+`recent_apps_behavior` persists `long_press` (default), `short_press`, or `off`.
+Short press applies on Home only so Back still navigates settings. Timer-based holds,
+delayed releases, and native webOS Exit notifications use the same preference-aware routing.
+An overlay dismissal consumes the entire press and never reopens Recent apps on release.
+General → Recent apps opens a nested picker; browsing or cancelling does not change the setting.
+
+### Startup profiling
+
+See [startup measurements](docs/startup.md) for the Liquid Glass startup regression and
+the benchmark procedure. `xvfb-run -a pnpm benchmark:startup` builds a release desktop
+binary and alternates five process starts with runtime-filtered and precomputed glass.
+It records `.build/startup-benchmark.json`, without contacting TV or public HTTP services.
+Use `LUMA_STARTUP_RUNS=10` to change the sample count. These are process starts with warm
+filesystem/driver caches, not TV cold-boot measurements.
+
+`--diagnostics PATH` includes `startup.stages_ms` and `startup.first_frame`, separate from
+steady-state frame pacing. The glass counters distinguish prepared atlas loads from legacy
+runtime filtering. TV startup logs also report this breakdown after the first presentation.
+Inventory completion and the first successfully populated frame are timed separately, so a
+quick loading frame cannot conceal slow TV inventory responses.
+`LUMA_GLASS_PRECOMPUTED=0` forces the original filtering path for diagnostic comparison.
+
+`pnpm assets` prepares lossless `wallpapers/*.glass.png` atlases from the final 1080p JPEGs,
+including unshaded variants. The host and legacy renderer share the exact Rust resize/blur
+implementation. New uploads prepare both atlases on the wallpaper worker before publishing
+the immutable directory. Older uploads or missing/corrupt atlases fall back to the original
+renderer. Shader sampling, glass appearance, GPU cache budgets and lazy text are unchanged.
+`xvfb-run -a pnpm test:startup` verifies desktop GL/GLES framebuffer equality and fallback.
+
+Before SDL starts, Luma composes the first scene once and decodes its images (wallpaper, glass
+atlas, surfaces) on up to three `luma-preload` workers while SDL, the window and the shaders
+start. The renderer takes a decoded image, waits only for an image still decoding, and decodes
+anything else itself; images the first frames did not use are dropped after the first populated
+frame. On webOS, linked shader programs are kept in `shader-cache` beside preferences, keyed by
+the GL vendor, renderer and version strings and the shader sources, and loaded with
+`glProgramBinary`. A mismatch or failed load compiles from source and replaces the file; deleting
+the folder is always safe. On an LG 49UN71006LB (webOS 5.6.2), both together moved the first
+frame from ~1370 ms to ~800 ms after launch: renderer creation fell from ~245 ms to ~4 ms.
+
+The first inventory queues the dock's surfaces on the same workers. Decoded images of 512×512
+pixels or more (wallpapers, glass atlases) are kept in `image-cache` beside preferences as raw
+RGBA, keyed by path, file size and modification time, at most four files. On the same TV this
+moved a cold boot's first frame from ~1060 ms to ~910 ms.
+
+### Documentation screenshots
+
+`pnpm screenshots` generates `docs/home.png`, `docs/apps.png`, `docs/settings.png` and
+`docs/inputs.png`, plus `docs/clock-menu.png`, `docs/manage-apps.png`, `docs/app-actions.png`,
+`docs/weather-setup.png` and `docs/update-card.png`,
+linked by the README or PR.
+It builds the desktop executable without the TV feature, uses isolated temporary preferences,
+sample inventory, cached sample weather and a fixed date/time, and captures actual 1920×1080
+OpenGL framebuffers. The weather origin is loopback-only, so no real weather APIs are contacted.
+The update-card preview uses simulated version `99.0.0`, without a network request or installation.
+It does not execute the test suites. A desktop display is required; on headless Linux use
+`xvfb-run -a pnpm screenshots`. These images document the native design, not TV hardware behavior.
+
+### Input
+
+General → UI sounds stores `ui_sounds` (default `false`, also for existing preferences).
+The SDL queue opens lazily on the first audible interaction, plays short original synthesized
+navigation/select/back cues at a fixed quiet level, and closes when disabled or the window loses
+focus/visibility. Navigation repeats are rate-limited and queued audio cannot accumulate.
+Unchanged navigation, worker responses, redraws, and scripted captures stay silent. Audio errors
+are logged once per enabled session and never prevent navigation; toggling off/on retries.
+No sound recordings or extra audio libraries are packaged. TV routing/volume and behavior alongside
+other apps need manual hardware verification. A desktop-only backend check is available with
+`SDL_AUDIODRIVER=dummy cargo test --locked --bin luma dummy_audio_ -- --ignored --test-threads=1`.
+The unavailable-backend check runs with
+`SDL_AUDIODRIVER=luma-unavailable cargo test --locked --bin luma unavailable_audio_ -- --ignored --test-threads=1`.
+
+Weather → Widget style persists `weather_style` (`standard`, `compact`, or `one_line`, the default).
+Unset weather positions default to column 0, row 1 below Greeting. Saved styles and positions
+remain unchanged. Home and Settings use the same native layout and painting functions.
+The picker shows all three designs with offline sample weather, using the saved
+temperature unit and location visibility. Browsing does not change preferences or fetch a forecast. OK/click
+saves a style and returns to Weather, while Back/Left cancels without changing the style.
+The Show icon toggle reclaims the icon column when off. Compact uses two lines, with a small icon,
+condition and optional location on the second. All styles and sizes use one “City · Condition”
+detail line when a reading is available, without a separate city heading. With location names
+hidden the line contains only the condition. Cached-reading warnings and setup/error states
+remain visible. `xvfb-run -a pnpm screenshots --weather-styles` captures all designs and
+the settings preview using the native renderer and loopback-only cached sample weather.
+
+General → App sorting stores `app_sorting` (`alphabetical`, the default, or `usage`).
+`app_launch_counts` maps app IDs to saturating launch counts, saved after successful TV
+launch responses, including Recent apps. Failed launches, desktop simulations, inputs,
+and webhook shortcuts do not count. Counting continues in Alphabetically mode. Non-favorites sort
+by descending count in usage mode, then case-insensitive title and app ID. Favorites
+retain their manual order. The same order fills empty dock slots and the app drawer.
+`xvfb-run -a pnpm screenshots --sorting` captures the sorting settings, both app orders,
+and the generic disc input icon from the native desktop renderer using seeded local counts.
+
+Home uses a 6×4 placement grid in logical 1920×1080 space above the unchanged six-app dock.
+Greeting combines weekday/date and greeting in 4 columns × 1 row; Weather spans 2 columns × 2 rows.
+Greeting uses 90.4px text with 1.05 leading and an 18.4px date in a 32.8px band,
+keeping both lines inside the 128px-tall row; long translations fit to the available width.
+Their anchors persist as `greeting_position` and `weather_position` (`column`, `row`, zero-based).
+Defaults are Greeting (0,0), Weather (4,0). The separate-Date draft's untouched defaults migrate
+to this arrangement only when a legacy `date_position` field is present; it is omitted on save.
+Custom Greeting/Weather anchors are preserved, including new layouts matching that old arrangement.
+Sanitization repairs out-of-bounds anchors and overlaps deterministically.
+Settings → Widgets opens the scaled Home grid by default. Each occupied cell opens an app-style
+Configure/Move/Remove popup. A fixed, right-aligned toolbar above the preview contains Reset to defaults on the
+left and Add widget on the right, using the Backgrounds pill style. Empty cells also open the
+Add catalog directly; it excludes installed widgets. Reset restores the default membership and
+positions, preserving date/weather configuration and the app dock; an already-default reset does not save.
+The preview shows only widget placements over the wallpaper, without a gray dock placeholder.
+Shortcuts uses a fixed pill at the top left of the preview toolbar. Inputs is a separate sidebar section directly
+below Apps, not a widget. Its list and individual input/icon settings retain focus on return.
+The input icon picker includes Steam. Automatic detection recognizes the word Steam in labels such
+as Steam Deck, Steam Link and Steam Machine, ahead of generic computer/streaming-device fallbacks.
+Move and Add open a placement preview; arrows browse
+all twenty-four anchors, OK/click saves a valid placement, and Back cancels without changing preferences.
+Invalid positions are red and cannot be committed. Removing a widget frees its cells while keeping
+its settings. Adding is atomic: browsing/cancelling placement does not install or save a widget.
+The legacy `show_greeting` and `show_weather` fields now store whether each widget is installed;
+old hidden widgets start removed. Configuration menus have no widget visibility or position rows.
+`show_date` optionally hides the combined Greeting's date line. Removed Weather never requests forecasts.
+Greeting settings contain the date toggle, format picker, Name and Clear name actions,
+with no separate Date widget or position.
+The date uses 18.4px/600/+0.12 tracking at 72% opacity; Greeting uses
+90.4px/500/−0.065 tracking and 1.05 leading, fitting shorter for long translations.
+The 32.8px date band keeps both lines inside one grid row.
+Weather content is top-aligned within its 2×2 footprint in every style.
+Names personalize every time-of-day greeting and remain saved when the widget is removed.
+All three weather styles reflow inside the same fixed footprint. `pnpm screenshots --widgets`
+captures the default arrangement, an alternate arrangement, the grid manager, actions and Add catalog.
+
+| Input                         | Action                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------- |
+| Arrows                        | Move focus. Down from favorites opens the drawer, Up reaches corner controls |
+| OK / Enter                    | Activate on release                                                          |
+| Hold OK for 600 ms            | Reorder Home favorite or open app options                                    |
+| OK or Back in move mode       | Finish reordering without launching                                          |
+| Escape / Back / Backspace     | Parent navigation, overlay dismissal or Recent apps from Home                |
+| Hold Back / Escape for 600 ms | Open Recent apps while Luma is focused                                       |
+| Menu / M / right-click        | App or background options side popup                                         |
+| Pointer / wheel               | Hover, click, hold and scrolling                                             |
+| F5                            | Refresh inventory                                                            |
+
+Backspace deletes while editing. Native Back uses SDL's webOS-specific keycode. Back dismisses
+the keyboard first; Weather Location then returns to its parent Location row, HDMI choices to
+that HDMI row, and the Background gallery to Background in the sidebar. Back from the sidebar
+returns directly Home; there is no Home header button. **System** in the sidebar groups **Refresh apps & inputs**
+and the vector power-icon **Quit app** action separately from General preferences.
+**Reset icon cache** clears persisted and decoded app icons, then reloads artwork on its
+worker without changing preferences. An active icon read finishes before disk entries are
+removed, so it cannot restore stale artwork after the reset.
+Home, the app drawer, Inputs and Recent apps launch directly on OK/click. **Settings → Apps** uses
+a three-column artwork gallery like Backgrounds, including hidden apps, and opens the action popup with **Open**, favorite, hide/show and
+**Delete app** actions. Hold OK on Home still reorders favorites.
+Background cards open the same side popup with **Use background** first and **Delete background**
+only for inactive backgrounds. Deletion requires confirmation with **Cancel** focused by default.
+Uploaded images are deleted on the wallpaper worker; bundled assets remain in the package, with
+their gallery removal persisted in preferences. The active background is protected in both the
+UI and deletion worker. Back restores the gallery card by identity even after catalog changes.
+LG's Settings and More buttons retain their system menus, with no custom key interception.
+Deletion opens a separate confirmation with **Cancel** focused by default. Cancel or Back returns
+to the side popup. Once deletion is sent, dismissal does not cancel the platform operation.
+The popup has action icons on the far right, without a title, close button or embedded shortcut hints. The
+confirmation has no heading and identifies the app in its warning text.
+Luma (including former app IDs and the Home identity), Homebrew Channel, test-preview cards and
+all apps in the `com.webos.*`, `com.palm.*` and `com.lge.*` namespaces cannot be deleted. This
+conservative vendor protection includes Live TV, Web Browser, Settings and potentially removable
+LG apps, rather than relying on firmware to reject unsafe removals. The worker calls
+`org.webosbrew.hbchannel.service/exec` once to run the packaged native Rust
+`luma-helper uninstall-app` command. It sends one `com.webos.appInstallService/remove` subscription with
+`{"id":"APP_ID","subscribe":true}` and waits for status 31, not the initial acceptance reply.
+The normal endpoint was manually verified removing Content Store DAZN on webOS 26, whereas
+Homebrew's `uninstall` endpoint (`dev/remove`) returned `FAILED_REMOVE` for that app. The helper
+rechecks protected IDs, bounds output to 64 KiB/64 replies, terminates luna-send after completion
+or a 15-second deadline and has a separate 20-second native transport budget. Luma refreshes inventory after
+success. After a failed or timed-out request the worker makes up to three bounded, read-only
+inventory checks. An app absent from a complete inventory confirms removal even if its completion
+reply was lost. Otherwise the error closes the popup and refreshes inventory without deleting
+preferences. Uninstall mutations are never automatically retried. Desktop deletion changes only
+in-memory sample inventory. Verify app opening, real deletion, denial and focus restoration
+manually on a TV, including Home-takeover mode.
+The **Clock** subpage contains **Clock format** (12-hour or 24-hour) and **Time format** (`HH:MM`
+or `HH:MM:SS`, defaulting to `HH:MM`). Choosing a format returns to its row in Clock, and Back
+from Clock restores its General row. With seconds shown, the header clock redraws once per second
+instead of once per minute. Existing saved hour and seconds preferences are retained.
+App cards on Home, in the drawer, and in Settings → Apps are artwork-only, with no name captions
+or App names setting. Legacy `show_names`, `show_home_names`, and `show_app_names` preferences
+are ignored and are not written back. App titles remain available in the management popup.
+**Settings → Widgets** opens the placement manager. Select Weather and choose Configure for its
+settings; **Shortcuts** has a pill at the top left. **Settings → Inputs** is directly below Apps
+in the sidebar. Weather location and temperature choices return to Weather; Back from a widget
+returns to its grid cell. Input visibility/naming choices return to the Inputs list, then its sidebar entry.
+Existing greeting, weather, shortcut and input preferences are unchanged. Scrollable Settings lists
+reserve 64 logical pixels below their last item for both remote focus and wheel scrolling,
+with a tighter 48-pixel spacing for Languages and Backgrounds.
+The weekday/date is part of the combined Greeting, not a standalone widget. Weather uses its
+own fixed footprint with a condition icon, temperature, condition and optional location.
+Standard, Compact and One line are independent of Icon style. Show icon uses the same rounded
+On/Off settings row as Show location name. It hides artwork and closes its gap in every layout
+and size without changing the selected icon set.
+Legacy No icon layouts and icon choices migrate to Show icon off with Kuankuan selected.
+The One line style places the icon, temperature and “City · Condition” side by side in both
+sizes, with uniform 26-pixel text and a 32-pixel icon matching Compact's bottom line
+(18-pixel text and a 24-pixel icon when small). Long labels fit with a shared text size.
+Saved-reading warnings stay below the row.
+One line occupies a 2×1 grid footprint (1×1 in small size). Switching back to a taller
+style relocates the widget if necessary, or keeps the previous style if no space is available.
+Kuankuan is the default icon style. Weather → Widget style → Icon style offers Kuankuan first,
+followed by Breezy, Lucide and Kickstand, with offline condition samples in 200-pixel picker rows
+matching the layout previews, with centered 64-pixel icons. Both weather pickers use 20-pixel preview insets with 28-pixel
+inner corner radii to match the rows' 48-pixel outer corners. Selected previews have 28-pixel white
+checkmarks on subtle circular badges, with 24-pixel top/right padding inside the preview.
+Sidebar breadcrumbs show at most the last three levels, retaining the current page and its closest parents. `weather_icons` stores the primary
+choice; additional instances use `icons`. Lucide, Kickstand and Kuankuan compile to vector meshes;
+Breezy retains its original PNGs. No icons are fetched at runtime. Sources, licenses, adaptations
+and mappings are documented in `assets/weather/README.md`; Kuankuan's preferred editable `.ai`
+sources ship alongside its SVGs. `pnpm assets:weather` optionally restores pinned original files.
+Weather → Widget style → Show location name defaults on. Both appearance controls sit above the
+layout previews in Widget style, not on the Weather configuration page. Returning from the icon
+picker restores its row in Widget style. Turning off the location name hides the city in every style and size,
+including loading and error states, without changing the forecast location or cache. The primary
+widget persists `weather_show_location`; additional instances persist their own `show_location`.
+Style previews follow the active widget's setting. Location settings still show the selected city.
+
+System → Attributions opens `assets/attributions.txt` as a read-only text field. Up/Down scrolls
+with the remote, the mouse wheel scrolls only over the field, and Back/Left returns to the System
+button. The viewport and scrollbar stay fixed while text scrolls, with drawing and pointer hits
+clipped to the field. The body includes author credits, source URLs and references to full license
+texts in the package; legal notices retain their original English text. No keyboard, network request
+or preference save is involved. `ATTRIBUTIONS.txt` also ships beside `ASSETS.md` in the package.
+`xvfb-run -a pnpm screenshots --weather-icons` refreshes every weather documentation image:
+all Home variants, setup, layout and icon pickers, public/private/no-icon previews, and Attributions.
+Both weather capture modes share configuration so removed layouts cannot persist in older previews.
+Disabled weather
+is hidden. Enabled weather without a location uses the same large 144px artwork and a prominent setup action.
+Settings lists render behind fixed controls. The drawer grid is clipped below its fixed dock so
+offscreen cards cannot capture pointer events there. Input name removal uses **Clear name**.
+Choice checkmarks identify saved values, while the bright row fill identifies only the current focus.
+Input connection dots are amber when a connected cable explicitly reports no signal, green for
+other connected inputs, and gray for disconnected or unknown cable states. An unknown signal
+report alone does not imply no signal, and signal reports never override cable-based visibility.
+
+Input icon picker: **Settings → Inputs → select input → Icon** opens a
+native picker for bundled input SVG icons. Its choices are **Automatic** (default label detection),
+**HDMI**, **USB**, **Apple TV**, **Computer**, **Console**, **PlayStation**, **NVIDIA Shield**,
+**Streaming device**, **Nintendo Switch**, **Nintendo Switch 2**, **Sony**, **DVD**, **Blu-ray**,
+**Disk**, and **Xbox**. Sony, DVD, Blu-ray, and Disk use sourced trademark artwork (Disk uses
+the Compact Disc wordmark), with provenance in `assets/licenses/input-trademarks.md`.
+Sony and media-player names are detected automatically; more specific
+PlayStation or DVD/Blu-ray names take precedence over Sony. An explicit choice
+is persisted per input across restarts; choosing **Automatic** clears only that input's
+icon override and restores label-based detection. Existing inputs without an override continue
+using Automatic. This is a backward-compatible feature and does not change input names or visibility.
+
+Home favorites form one horizontal glass dock. General → App drawer groups Style, Sorting,
+and Show app names. Style selects `tvos` (default) or
+`minimal`, persisted as `app_drawer_style`. tvOS leaves 57.6 logical pixels below the glass and shows
+a clipped, non-interactive 24-logical-pixel peek of the next app row. Minimal lowers the dock to leave 48 logical pixels below
+its glass at the 1920×1080 layout size, without the peek. Both styles share the same open drawer
+position and navigation. Left/Right follows saved order, including reorder mode, and reveals complete
+cards. Up reaches Inputs or the clock/settings control.
+Up from the drawer’s first app row dismisses the drawer immediately while preserving the
+corresponding dock app as the selected Home favorite. Up within later grid rows stays in the drawer.
+Down lifts the dock to the top and reveals a six-column app grid beneath it. Favorites stay in the
+dock instead of appearing twice in the grid. The drawer has no search or category toolbar.
+The Home dock follows saved pinned order, with no Apps button or Move apps label above it.
+With one to five visible cards, the glass fits the cards with 24 logical pixels of padding on each
+side and stays centered on Home and in the open drawer. Six or more cards use the full-width dock.
+Unused slots (up to six cards) backfill with visible apps in alphabetical order without changing
+favorites. These backfilled apps are excluded from the drawer to avoid duplicates and cannot be
+reordered. In Settings → Apps, a visible favorite's action popup includes **Move**, which opens
+the Home dock in reorder mode; Left/Right changes saved favorite order and OK/Back finishes.
+The dock itself is decorative, not a focus/click target. Down opens the drawer; Back closes it.
+Its glass is drawn without the narrower content clip, while scrolling app cards retain their own clipping.
+The drawer leaves 24 logical pixels between the glass dock and its first card row, matching
+the 24px bottom padding when the list is scrolled to its end.
+When scrolled, grid cards continue behind the floating dock and clip at the pinned cards' top edge.
+Remote focus still reveals grid cards below the dock, keeping the selected card unobscured.
+Back closes the drawer and resets focus and horizontal scroll to the first favorite. Wheel movement
+over either favorites dock scrolls horizontally. Pointer hover/down never initiates reveal scrolling.
+Grid Up/Down follows six-column indices, including offscreen rows, with the first row leading to
+the pinned dock (or corner controls if it is empty). Up from the pinned row closes the drawer and
+focuses the inputs or clock. Top-left inputs are direct 48px-high, content-sized pills with vertically
+centered icons, names and connection dots, respecting Auto/On/Off visibility; no input button/dropdown is needed.
+Connection dots appear only while hovering, pressing, or remotely focusing an input. Idle pills
+have 14px right padding; the 18px status slot expands/collapses over 160ms with a smooth fade.
+Labels keep their fitted size throughout, and reduced motion switches immediately.
+Input meshes trim transparent source bounds; per-mark optical widths give wide wordmarks more
+room without stretching their aspect ratio. Header pills preserve a 10px icon-to-label gap.
+The time-only clock opens two compact 72px-high, right-aligned, floating Control Center-style controls for
+Launcher settings (Luma logo) and Device settings (settings icon). Device settings opens LG's native settings UI.
+App and Device settings launches are silent on TV; desktop previews show a notice instead of calling TV services.
+
+### Liquid Glass renderer
+
+`Draw::Glass` is a GLES2 rounded-distance-field material inspired by
+[OverShifted/LiquidGlass](https://github.com/OverShifted/LiquidGlass). The implementation is original,
+not a vendored copy of that shader. It caches sharp and blurred 960×540 wallpaper levels in one
+960×1080 atlas, with rounded-box normals, narrow edge lensing, adaptive neutral absorption and
+directional hairline highlights. The rim retains more detail than the interior. Surfaces share the backdrop rather than each creating
+an FBO or sampling the framebuffer. Text and app artwork are separate, sharp draws. Wallpaper
+crossfades blend both glass backdrops. Wallpaper changes already invalidate the full scene, while
+ordinary glass changes participate in damage tracking.
+
+Modal cards (wallpaper upload, shortcut editing, app/background actions, deletion confirmations,
+and the keyboard) use opaque gray gradients rather than wallpaper-sampling glass to keep their
+content readable. The dock and regular controls retain their glass treatment.
+Wallpaper-upload and shortcut-editor panels use the same solid dark gray as the QR quiet zone
+and logo plate, avoiding a contrasting square behind the QR code without reducing its contrast.
+
+See [the research notes](docs/liquid-glass-research.md) for sources, visual decisions and limitations.
+
+For bounded GLES2 cost, refraction samples the wallpaper, not other UI controls behind a menu.
+Cached backdrop textures use the existing texture budget and eviction. `LUMA_GLASS=0` disables
+backdrop sampling for a tinted-surface fallback, also selected on fragment-mediump-only hardware.
+Desktop captures verify rendering, not older TV GPU speed. Manually verify performance, remote
+behavior, input switching and native LG settings before release.
+`LUMA_GLES=1` requests a desktop GLES context and the GLSL ES 1.00 shader path without enabling TV
+services. Smoke coverage renders both this path and the `LUMA_GLASS=0` fallback. Diagnostics report
+the glass surface count and whether backdrop sampling was active.
+
+TV editing uses Luma's remote-navigable keyboard panel. The LG system keyboard appears but never delivers keys or text to Luma on the tested TV, so `USE_SYSTEM_KEYBOARD` in `src/state.rs` is off; the SDL-webOS text input path stays in the code, disabled. Desktop editing uses the same custom panel.
+
+HDMI status refreshes every two seconds while the TV's header input pills are visible and
+focused. Only inputs are read on the existing platform worker; installed apps, artwork and saved
+preferences are not reloaded. At most one input read is queued, errors retain the last valid data
+and retry after ten seconds, and an unchanged snapshot does not redraw. Holds, reordering, other overlays,
+loading and hidden/unfocused pages pause polling and defer pending snapshots, keeping pointer
+targets stationary through release. A later complete inventory supersedes deferred input data.
+Pauses preserve the deadline, so repeated short interactions cannot postpone refresh forever.
+A native EIM `getAllInputStatus` subscription coalesces change notifications into an immediate
+worker refresh. Subscription refusal leaves polling available. The subscription does not query
+CEC power or switch inputs. Firmware may still return cached `hdmiSignalExist` values. Verify
+PS5 wake/rest transitions while remaining on Home, plus unplug/replug and keyboard dismissal,
+on hardware before treating signal freshness or focus restoration as confirmed.
+Auto visibility remains cable-based: boolean `hdmiPlugIn` takes priority over `connected`, with
+the existing fallback when unavailable or malformed. Optional boolean `hdmiSignalExist` changes
+only the detail to **No signal** when a cable is present. A stale positive signal cannot override
+an unplugged cable. A powered dongle stays visible in Auto even without signal; On/Off overrides
+and older firmware without signal information retain their behavior.
+
+The same worker refresh also reads USB storage using
+`com.webos.service.attachedstoragemanager/listDevices` with `{"deviceType":["usb"]}`.
+This is a TV-specific API, not an assumption that OSE's PDM schema applies to TVs.
+Only USB entries with unambiguous device IDs are included. Bounded SHA-256-derived storage
+identities keep names/visibility/icons separate from application and HDMI IDs. Device names
+are shown by default, with a USB icon; existing input overrides remain available. Identities
+remain stable only while webOS reports the same device ID.
+USB service errors are logged and retain the last valid storage snapshot (empty initially),
+with a ten-second retry backoff, without failing an otherwise valid HDMI refresh. A successful
+empty read removes disconnected storage. The existing interaction deferral/focus restoration
+also applies to storage snapshots. F5/System refresh reads storage as part of inventory.
+
+Selecting USB storage first rechecks its presence, then reads the unfiltered installed app list
+and opens the first available LG media browser: `com.webos.app.mediadiscovery`,
+`com.webos.app.photovideo`, or `com.webos.app.smartshare`. It opens the browser's normal entry
+screen, not a verified device-specific deep link; choose the device there. A missing browser,
+disconnected device, or denied read/launch uses the existing launch-error notice. Launch is
+sent once and never retried automatically. Storage launches do not increment app usage counts.
+There is no filesystem browsing, media indexing, formatting, ejecting, or non-storage USB
+peripheral support in Luma. No USB devices are fabricated in the desktop inventory.
+
+Discovery references: [TV storage API inventory](https://github.com/ohmybahgosh/WEBOS-LUNA-SEND-ATLAS/blob/main/docs/services/com.webos.service.attachedstoragemanager.md)
+and [LG media app identities](https://gist.github.com/aabytt/bddbb1bcf031a050d89a89aeee3a6737).
+These establish candidate TV APIs, not hardware verification of this implementation. Manually
+check normal-tile and Home-takeover launches with no drive, one/two drives, hot-plug/removal,
+renaming/hiding, removal while focused/pressed, service denial, and media-app availability.
+Confirm the media browser lets the user select the intended storage on each firmware before
+claiming verified USB support.
+
+System text events update app/location queries; Done/Back stops editing and restores focus.
+
+### Recent apps
+
+Hold Back (Escape on desktop) for 600 ms from any page to open Recent apps.
+The red remote button opens the same overlay from any page (keycode 486 on the TV); its X button
+closes each listed app in turn, so the TV frees their memory.
+Short Back navigates on release and does nothing on Home; it never opens Recent apps.
+Back in an overlay, the system keyboard or move mode keeps its immediate dismissal behavior;
+Backspace keeps its editing/navigation role.
+Losing window focus cancels an unfinished hold. This is an app-local shortcut while Luma is focused.
+SDL-webOS Back (scancode 482) and long-Back Exit (505) are normalized before rust-sdl2 decodes the
+event, since the native keymap can leave their keycodes unset and the Rust scancode enum does not
+include them. Both Back and Exit access policies are claimed before video initialization. The
+native Exit signal opens the switcher without waiting for another timer; repeat/dismissal events
+are consumed until release, so the same press cannot dismiss an overlay and then reopen it from Home.
+
+The switcher uses an overlapping landscape-card stack on a dimmed wallpaper, a short, reversible
+crossfade to and from the actual parent interface, and a non-bouncy, interruptible depth transition.
+The front card is largest; neighboring cards recede in scale and brightness. Cards are painted and
+hit-tested back-to-front, so only exposed portions of rear cards can be selected with the pointer.
+Reopening during dismissal reverses from the current opacity and keeps the visible cards.
+Dismissal restores parent input immediately while the outgoing cards finish fading. The transition
+does not move card hit targets; pointer interruption pauses only carousel movement, not the fade.
+Reduced motion makes the crossfade, navigation and close transitions immediate.
+Pointer hover/down preserves the current card positions and interrupts remote carousel movement.
+The backdrop uses 86% opacity so more of the wallpaper shows through. There are no app captions, action buttons,
+empty-state subtitle, heading, separate dismiss button, card count, footer instructions or Home
+header shortcut. Up immediately lifts the focused card off the top of the screen; after a successful
+close, the remaining cards slide into the gap and the next card comes forward. A failed close
+returns the card to the stack. Exiting cards have no hit target, and closing the final card finishes
+its exit before showing the empty state. Held-Up repeats are ignored to prevent
+unintentionally closing more apps as the next card becomes focused. Back dismisses the switcher; Quit app remains an
+explicit Settings → System action.
+
+| Input                 | Action                                      |
+| --------------------- | ------------------------------------------- |
+| Left / Right or wheel | Browse recent cards                         |
+| OK on a card          | Launch the app                              |
+| Up from a card        | Close that card immediately                 |
+| Pointer               | Select a card                               |
+| Back                  | Return to the exact previous page and focus |
+
+The platform worker uses the stock-Home operations captured on webOS 26:
+
+| Operation | Luna endpoint                                 | Payload                                                                                            |
+| --------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| History   | `com.webos.service.recent/listRecents`        | `{}`                                                                                               |
+| Close one | `com.webos.service.recent/removeRecent`       | `{"appId":"APP_ID"}`                                                                               |
+| Launch    | `com.webos.service.applicationmanager/launch` | `{"id":"APP_ID","params":{},"reason":"recent","checkUpdateOnLaunch":true,"autoInstallation":true}` |
+
+Service-name capitalization is significant. These fixed calls go through the native process's
+authenticated Homebrew Channel `exec` connection, using bounded root `luna-send` commands and no
+application impersonation. Mutations are sent once, checked for `returnValue: true`, then history
+is refreshed. They are not automatically retried after an ambiguous timeout. One request is active
+per overlay; generation IDs discard late replies after dismissal or reopening. Read/action errors
+stay in the overlay with a read-only Retry action and diagnostic details in stderr.
+
+History order is preserved, including input entries, with Luma/Home identities and duplicates
+excluded. The native integration still needs manual verification in both normal-tile and
+Home-takeover modes, including app/input launching, closing individual apps, short/long Back,
+focus restoration and service-denial handling.
+
+Cards share the Home/Apps face renderer: the same exact-ID curated vectors, surfaces, relative logo
+proportions, installed icons and generic fallbacks. Recent splash/snapshot artwork is not loaded.
+Installed icons keep the existing artwork worker and bounded caches. No TV images or recent history
+are bundled or saved into preferences. System and OTNCABI installation roots are supported by the
+bounded reader.
+
+Desktop preview uses in-memory sample history and simulated mutations, with no TV calls:
+
+```sh
+pnpm dev --script recents,await-recents
+```
+
+`hold-back` is also a scripted opening action. Desktop smoke scenarios render normal, close-one,
+empty, launch, pointer and Home Back flows; unit tests cover hold timing, cancelled
+presses, stale responses, failures, navigation, reduced motion, reversible crossfades and consistent card artwork.
+
+## Custom wallpaper uploads
+
+**Settings → Background → Add a background** opens a native modal with a QR code and a
+temporary HTTP URL. On a phone or computer on the same network, choose a JPEG, PNG or WebP,
+enter a name, then drag the preview or use the zoom/position sliders to compose a 16:9 crop.
+**Add to TV** adds the named image to the gallery without selecting it. Close the TV modal
+and choose its thumbnail to use it. The upload page is currently English; the TV modal is localized.
+
+The phone accepts files up to 16 MiB and 32 megapixels, applies image orientation, and exports
+only the selected 1920×1080 JPEG crop. The native worker independently verifies the image format,
+exact output dimensions, a 12 MiB transport cap and a 32 MiB decoder allocation limit. It strips
+source metadata by re-encoding, generates a 480×270 thumbnail, and applies the same base opacity
+and readability gradients as bundled wallpapers. Processing and discovery run off the SDL thread;
+GPU uploads remain on SDL. Nothing is fetched from external services.
+
+Midnight is the only bundled wallpaper and the default for new installations. Saved selections of
+removed bundled wallpapers fall back to Midnight during preference sanitization. Uploaded wallpaper
+IDs are preserved, and missing uploads render Midnight without overwriting the saved selection.
+Asset generation clears old generated wallpapers and thumbnails, and packaging rejects other bundled
+wallpaper IDs even when called directly with an older cache. Rotation stays idle with Midnight alone
+and cycles normally after custom images are uploaded.
+
+The gallery holds up to 20 uploaded images under `wallpapers/custom-<random-id>/` beside the
+selected preferences file. The phone page shows this resolved absolute directory path. Names are
+trimmed, control-free and limited to 40 characters; they
+never become file paths. Files and metadata are committed in a new directory by atomic rename,
+with immutable paths so existing GPU texture caches cannot show an older upload. Root Home
+preserves the app storage owner's UID/GID for new directories and files. Preferences retain only
+the generated selected ID. Invalid metadata and entries with missing files are skipped; an unavailable selected image
+renders the bundled default without destroying the saved selection. These files survive app
+updates, and normal/takeover launches using the shared preferences location use the same gallery.
+The launch splash is a static Luma logo and does not depend on bundled or custom wallpapers.
+
+The fixed actions are **Upload**, **Gradient**, and **Rotation**, from left to right.
+**Gradient** toggles readability shading immediately without moving the controls. Its
+`wallpaper_gradient` preference defaults to On for new and existing installations. Bundled assets
+include full-resolution `-plain` variants; new uploads retain a metadata-stripped `original.jpg`
+alongside the shaded image. Discovery checks for originals on the worker, not the SDL thread.
+Older uploads keep their full-resolution shaded image when Off if no unshaded original exists.
+The setting does not affect gallery thumbnails or LG's static launch splash.
+
+The fixed **Rotation** button toggles cycling On/Off,
+defaulting to Off, without opening a subpage. All available images participate in gallery order;
+deleted and pending-deletion entries are excluded. The fixed 15-minute interval uses a persisted
+Unix timestamp; manual selection or enabling cycling restarts it, and a clock behind the last
+change waits. On process start, rotation advances once after the gallery catalog loads, or after
+three seconds if the catalog is delayed. Changes wait until Luma is focused, visible, idle, and outside overlays. Automatic
+changes use a 1.6-second fade (instant with reduced motion) and save without affecting the static splash.
+The obsolete `splash_background` preference is ignored. Old duration preferences load as On,
+while former per-image exclusions are ignored.
+
+The native process binds an ephemeral port on one private/link-local IPv4 interface only while
+the upload modal is open and visible, with a fixed ten-minute session lifetime. Closing the modal,
+hiding Luma or exiting invalidates the session. On TV, losing focus also closes the modal and
+invalidates the session; desktop previews keep it alive when switching to a browser. An unpredictable 128-bit capability
+URL, exact Host/Origin checks, a custom upload header, no CORS, and restrictive browser security
+headers limit access. The 8-character case-sensitive base-58 token has about 47 bits of entropy;
+each session accepts at most 64 local requests and expires after ten minutes. HTTP is **not
+encrypted**; use a trusted local network. The URL is not logged.
+The branded code follows the small center-logo approach shown in
+[Vercel's QR example](https://github.com/vercel/examples/tree/main/container-images/demo/apps/qr):
+Luma uses high error correction, light modules on the modal's dark background, and a compact center
+mark. QR readers vary in their support for inverted polarity; the URL remains visible as a manual
+fallback.
+Requests are serialized and bounded by header/body sizes and a deadline, with cancellation checks
+while reading and before committing. No user-controlled path is opened by the server. No privileged
+helper or permanent system service is installed. Networks with client isolation, IPv6-only access
+or an inbound firewall may prevent the phone reaching the server; this needs manual TV verification.
+
+`pnpm test:wallpapers` checks browser crop/name math. Rust wallpaper tests use generated images,
+isolated temporary storage and loopback HTTP only. Scripted desktop runs bind the upload server
+to loopback rather than the real LAN; `await-upload` waits for the modal's link or error state.
+Verify the QR code, phone drag/zoom, upload,
+TV selection/restart, normal/takeover access, cancellation and timeout on real hardware; desktop
+checks do not establish webOS jail networking permissions or TV/browser behavior.
+
+## Shortcut editing on a phone or computer
+
+**Settings → Widgets → Shortcuts → Configure** opens the same QR modal as the wallpaper
+upload, served by its own worker (`src/tile-editor.rs`). Both share `src/companion.rs`: interface
+choice, token, QR code, request parsing, Host/Origin checks and security headers are identical,
+including the ten-minute lifetime and invalidation on close, focus loss, hiding or exit. A page load
+needs about six requests, so a session accepts up to 256 instead of 64. The page is English, like
+the upload page.
+
+When the modal opens, the worker takes a copy of the saved tiles and serves `tiles.json` (tiles,
+choosable icons with their bundled SVG markup, and the limit). `POST save`, `remove` and `send`
+need the session token in `X-Luma-Token` and a JSON body of at most 4 KiB. Saves are validated with
+the preference validation rules (`clean_input_name`, `valid_tile_url`, `TILE_ICONS`, `TILE_LIMIT`,
+`new_tile_id`).
+Creation and editing are available only on this companion page, which uses a flat background.
+The TV lists saved shortcuts as selectable description rows matching HDMI settings. Pressing one
+opens a popup with **Test shortcut** and **Remove shortcut**; Back returns to the same row.
+The System version retains a separate muted, non-interactive surface. Removal clears the
+shortcut from preferences, favorites and hidden apps without attempting a platform uninstall.
+Each accepted companion change sends the complete list back to the launcher:
+new tiles join the end of the Home favorites, removed ones leave favorites and hidden apps, and
+preferences are saved. Accepted changes are revisioned and queued before replying to the page;
+reopening retains the worker's latest list until the launcher acknowledges every pending revision.
+Changes are applied even if the modal closed meanwhile, since the page was already told they were
+saved. The TV modal blocks other input, so the two editors never interleave.
+`send` makes the request from the TV with the same client as a tile press (five-second timeout, no
+redirects or proxy) without saving, and reports the result to the page.
+
+`pnpm test:tiles` checks the page helpers. Rust tests cover validation, the routes, header checks
+and session rotation over loopback; `await-tile-editor` waits for the modal's link in scripted runs.
+Verify scanning, editing and a test request against a real webhook on TV hardware.
+
+## Splash images
+
+`pnpm assets` renders one 1920×1080 PNG at `.build/assets/splash.png`, using the bundled Luma SVG
+logo centered at 192×192 on the dark-gray UI base colour (`#17191c`). `tools/package.mjs` ships only
+the root `splash.png`, named by `appinfo.json` as `splashBackground`. The legacy per-wallpaper splash
+cache is removed during asset generation and excluded from packaging.
+
+There are no runtime splash requests, preference-dependent image copies, or elevated splash commands.
+Manifest-based Home staging copies the package's static image on apply, including when refreshing an
+active stage after a package update. Executable-based Home does not stage a splash. Legacy
+`splash_background` preferences are ignored. `pnpm test:home` checks static staging and mounted refreshes
+with a mocked filesystem and no TV calls. Verify the system-rendered splash and cold-launch transition
+on a real TV, since desktop checks cannot establish SAM/compositor image caching behavior.
+
+## Vector rendering
+
+`assets/ui-icons/` holds standalone SVGs exported from the original Lucide/control artwork,
+including the supplied PlayStation/Apple TV marks. `assets/logos/` holds original bundled logos.
+`tools/vector-assets/` parses SVGs with usvg, resolves stroke outlines and transforms, and uses
+the shared lyon tessellator to emit `.lvec` geometry. The format contains positions, edge offsets,
+vertex colors and coverage; holes, round strokes and the bundled gradients are preserved.
+Gradient colors are adaptively sampled at build time. The TV uploads each mesh lazily once and
+draws with a texture-free GLES2 shader. No SVG parser runs on the TV. The shared tessellator also
+handles font outlines. Installed app PNG/JPEG/WebP artwork, wallpaper photos, tile-background
+images and the webOS installation icon remain raster assets. See [assets.md](assets.md) for licenses.
+
+TV and desktop windows default to 4× MSAA with 2×/single-sample fallbacks and no text
+emboldening, restoring the text treatment used in v2.8.0. **Settings → System → Text rendering**
+offers **MSAA (default)** and **Analytic**. The `text_rendering` preference (`msaa` or `analytic`)
+is saved immediately and applies when Luma next starts because SDL selects MSAA when it creates
+the window. Missing or invalid preferences use MSAA. The setting shows a restart reminder.
+
+Analytic mode uses a single-sample window and analytic text/logo edge filters. Text up to 16
+physical pixels is emboldened by 0.25 px per edge, fading out by 28 px. The choice is visual:
+analytic rendering was preferred on a contributor's webOS 5 TV, while MSAA was preferred in
+manual Mali-G52 TV comparisons. `LUMA_MSAA=4` or `0` overrides the saved mode and its default
+emboldening. `LUMA_EMBOLDEN` overrides the strength independently. Diagnostics report the
+startup `text_rendering` configuration, and `last_presented.multisample_samples` reports the
+actual window's samples. Offscreen captures can still be single-sample.
+
+Shape edges use a one-drawable-pixel box filter centred on the edge, and rectangles (and logo
+placement) snap to whole drawable pixels. A straight edge is then a single step, and a one-pixel
+border is fully opaque. On TVs that scale a 1080p graphics plane up to the panel, half-covered
+edge pixels would otherwise become soft two-pixel bands. `LUMA_SNAP=0` keeps logical positions
+for comparison.
+
+### Installed app artwork
+
+TV inventory retains each app's `folderPath`, `largeIcon` and `icon`. Visible cards resolve artwork
+from that metadata and the installed `appinfo.json`, preferring large icons and falling back to
+the regular icon or `icon.png`. Developer, store and system application directories are supported,
+including absolute/`file://` paths and relative resource paths. Curated vector brand logos retain
+their existing display treatment; other apps use their own installed artwork and an automatically
+sampled card colour. Missing, corrupt or unsupported artwork uses the existing generic treatment.
+
+Discovery, bounded file reads, decoding and colour sampling run on a dedicated worker. If the
+jailed app cannot read an asset directly, the native process calls Homebrew Channel's elevated
+`exec` service with the packaged native `luma-helper read-app-icon` command. It returns bounded
+image bytes without changing filesystem permissions. Elevated icon reads are cached in
+`icon-cache` beside preferences, keyed by app ID, version and icon paths. PNG, JPEG and WebP
+are supported; runtime SVG parsing is not required. Source files are limited to 512 KiB and
+2048×2048 pixels; decoded icons are at most 256×256 with a 16 MiB/256-entry CPU cache. GPU uploads
+stay on the SDL thread and share the existing 48 MiB texture cache. Pending/unavailable icons do
+not block input, and failures are cached until inventory is refreshed.
+
+Inventory also refreshes at startup and whenever the window becomes visible. Decoded icons are
+keyed by app ID, version and icon paths, so those refreshes keep them and retry only previous
+failures; an updated app has a new version and is read again. **Refresh apps** (or desktop F5)
+invalidates decoded artwork, including previous failures, while reusing matching disk entries.
+Use **Settings → System → Reset icon cache** to discard disk entries too. Request tokens discard
+stale replies. Check newly installed/updated apps and both normal tile and Home-takeover
+launches on a real TV to verify sandbox access. These paths are covered with mocked filesystem
+and worker tests, not live-TV calls in automated checks.
+
+Dumped TV artwork, collected icon/colour maps, and their collection tools have been removed.
+Desktop previews use curated vector logos or generic/category artwork for other demo apps.
+Asset generation clears retired dumped-artwork outputs from older build caches, and packaging
+continues rejecting those legacy files. Adding support for an installed TV app's icon does not
+require collecting artwork or changing JSON.
+
+### Curated brand cards and the desktop demo
+
+`src/branding.rs` contains the exact app-ID allowlist for 38 curated brand and utility cards. Titles and
+partial ID matches do not select vector overrides. In particular, Amazon Alexa retains its own
+installed icon rather than receiving Prime Video branding. NOW / Now TV recognizes `now.tv`
+and `nowtv`; WOW, Sky Q and the separate Hong Kong Now TV service are not treated as aliases.
+Unknown regional IDs continue using their installed artwork. Verify additional aliases against
+that TV's inventory before adding them to the allowlist.
+
+The aliases include developer fixtures and community webOS inventories, including
+[FHEM's LGTV app IDs](https://github.com/fhem/LGTV_WebOS/blob/master/lib/FHEM/Devices/LGTV/LGTVWebOS.pm),
+[a UK webOS inventory](https://github.com/chrispab/AutoHome/blob/master/items/CT_LGWebOS_TV.items),
+and the [UK streaming catalogue](https://github.com/tjeffree/webOS-Streaming-Aggregator/blob/main/frontend/src/services/appCatalog.js).
+These sources do not establish that every alias is available on every region/firmware combination.
+
+Every curated logo has an app in `demo_inventory()`, including all 27 expanded streaming/music
+brands. Open them with `pnpm dev --script apps`, then scroll or search the Apps grid. A unit check
+keeps the SVG directory, curated catalogue and demo inventory aligned. `pnpm test:brands` renders
+every card through the actual desktop renderer and writes `.build/brands-gallery.png` for visual
+review. Like the other smoke scripts, it uses isolated preferences and no TV or real weather API.
+The gallery also runs as part of `pnpm test:smoke`. Asset source/licence details are in [assets.md](assets.md).
+
+Live TV (`com.webos.app.livetv`) and Web Browser (`com.webos.app.browser`) also have dedicated
+SVG-backed demo cards: a blue/cyan TV display with a live indicator, and a matching globe with a
+navigation pointer. Both are original Luma vector artwork. `Brand::artwork_size()` sets optical sizing per brand, keeping heavy wordmarks
+such as Hulu, Joyn and Plex closer to the visual weight of Apple TV, YouTube, Das Erste and ARTE.
+
+Text reads the bundled TTF's advances, kerning and line metrics lazily. Only needed glyph outlines
+are tessellated in font-em coordinates. Complete text runs are cached in static GPU buffers,
+independent of position/color, avoiding a draw call per letter. Font em sizes round down to whole
+physical pixels before computing metrics, wrapping and outline scaling; the effective logical
+size keys the run cache, including across drawable-density changes. Rounding down preserves
+the view's fitted text bounds; optical-font selection remains unchanged. `LUMA_FONT_SIZE_SNAP=0`
+restores fractional sizes for comparison; diagnostics expose `font_size_snapping`. CJK fonts open
+only when needed; there are no glyph bitmap atlases or full-font mesh exports.
+
+MSAA mode requests 4× MSAA, with 2×/single-sample fallbacks if EGL rejects a configuration.
+Analytic mode requests a single-sample window. Multisampled text draws
+intact glyph fills without inward offsets/fringe triangles, which can cross on very thin
+small-text strokes. Single-sample targets use a narrower half-pixel boundary fringe. Glyph
+origins/baselines are pixel-aligned per drawable axis. There is no LCD subpixel rendering, font
+hinting or complex-script shaping. Inspect `multisample_samples` and `font_antialiasing`:
+offscreen captures can be single-sample while the actual window uses MSAA.
+
+For issue #139, compare default sizing with `LUMA_FONT_SIZE_SNAP=0` on the same TV at
+1920×1080, with identical preferences, time, background and text-rendering mode. Restart
+between runs, retain diagnostics (Luma version, drawable size and actual
+`last_presented.multisample_samples`), and use compositor captures or matched panel photos.
+Inspect the greeting stems and small date at native size and nearest-neighbour enlargement.
+Whole-pixel em sizing is not stem hinting and does not guarantee integer-width stems or
+resolve icon filtering; desktop renders do not establish a TV sharpness improvement.
+
+Glyph geometry has an 8 MiB/4096-entry CPU cache target and text runs a 32 MiB/512-entry GPU
+target. Eviction preserves the current frame, which can temporarily exceed those targets.
+Raster artwork has a 48 MiB cache budget. Diagnostics include geometry bytes, triangles, draw
+calls and missing/failed artwork/glyphs. Idle screens draw on demand; VSync paces animation.
+
+## Resolution and profiling
+
+### Rendering requests and captures
+
+The shipping default requests 1920×1080 and retains a 1920×1080 logical layout. Drawable-aware
+vector coverage follows the actual SDL framebuffer. `--resolution 4k` is an **experimental**
+native surface request, not a guaranteed panel-output mode. The TV compositor can constrain or
+rescale it. A 4K screenshot or drawable alone does not prove 1:1 panel presentation.
+
+```sh
+pnpm dev --resolution 4k --profile-frames 180 --diagnostics .build/profile.json
+pnpm dev --script 'home,down' --frames 90 --capture-scale 2 --screenshot .build/home-4k.png
+```
+
+`--resolution` also accepts `1080p` or `WIDTHxHEIGHT`. Explicit TV requests use a borderless
+window, avoiding SDL desktop-fullscreen overriding the dimensions. `--capture-scale 2` uses a
+separate 3840×2160 offscreen target and leaves the actual window unchanged. Font/vector geometry
+uses that target's physical coverage rather than enlarging a 1080p image. Optional `@2x` wallpaper
+images need both `pnpm assets --4k` and `node tools/package.mjs --4k`; default packages exclude
+them even if they remain in an old cache. Source photographic detail still limits sharpness.
+
+### 4K TV investigation
+
+Manual testing on 2026-10-23 used an **LG OLED55C57LA (C5), webOS 26, chip `O22A3`, driver
+`lg1kdrm`**. A contributor reported similar corruption on a C3 in
+[#25](https://github.com/MonsLuma/lg-luma/issues/25). Usable native 4K UI presentation has not been
+established on these tested TVs.
+
+The C5's default EGLFS JSON reported `1920x1080`, and the active DRM state independently confirmed
+a 1080p compositor framebuffer and output mode. The connector advertised `3840x2160`, and
+`/proc/lg/fbdev/drm-helper/check_mode` reported `3840x2160: ok` (`7680x4320: err`). FB0 reported
+`cfg.max_xres = 1920`, `cfg.max_yres = 1080` and virtual size `1920,2160`, consistent with two
+stacked 1080p buffers rather than a 4K framebuffer.
+
+The startup script uses Weston-style arguments and a `weston.ini` with `backend=drm-backend.so`
+and `override-output-from-env=true`. Its product environment also generates the EGLFS JSON.
+Inspect the actual startup path and DRM state; the JSON alone does not establish which output
+configuration is active.
+
+A temporary compositor-level test bind-mounted patched copies of `surface-manager.sh` and
+`eglfs_starfish.env`, requesting matching 3840×2160 compositor and primary output geometry, then
+restarted `surface-manager-daemon.service`. Systemd scheduled restoration after 90 seconds.
+
+| Observation                  | Default            | Forced 4K test                  |
+| ---------------------------- | ------------------ | ------------------------------- |
+| Compositor framebuffer       | 1920×1080          | 3840×2160                       |
+| Format                       | ABGR8888 with AFBC | ABGR8888 with AFBC              |
+| Pitch                        | 7680 bytes         | 15360 bytes                     |
+| Plane source and destination | 1920×1080          | 3840×2160                       |
+| Active DRM mode              | 1920×1080 at 60 Hz | 3840×2160 at 60 Hz              |
+| Visible picture              | Normal             | Flickering lines and corruption |
+
+Restoring the original configuration returned the picture to normal. This was a system compositor
+experiment, not a supported Luma setting or installation procedure.
+
+**Mode acceptance, a 4K drawable or screenshot, and even matching 4K framebuffer/plane/CRTC
+dimensions do not prove correct panel presentation.** Check the visible output and use a
+pixel-resolution test pattern before claiming 1:1 presentation. The corruption's exact cause is
+unresolved: FB0's configured maximum and compatibility metadata alone do not establish a physical
+hardware limit or explain the failure. These results do not prove that 4K graphics are impossible
+on every LG TV; they establish that the tested override does not produce a usable picture on this C5.
+An app-side resolution request alone does not resolve that display-path failure.
+
+For read-only inspection in the TV's root SSH shell (paths depend on firmware):
+
+```sh
+cat /sys/kernel/debug/dri/0/state
+cat /proc/lg/fbdev/status
+cat /proc/lg/fbdev/drm-helper/status
+cat /proc/lg/fbdev/drm-helper/check_mode
+```
+
+**4K video playback is a separate capability.** LG's
+[app resolution specifications](https://webostv.developer.lge.com/develop/specifications/app-resolution)
+distinguish 1080p graphics from 4K video on UHD TVs. Native media players can route decoded video
+through a separate video plane while drawing their UI at 1080p. For example,
+[PlxNative documents its default 1080p UI drawable](https://github.com/GLinnik21/plx-native/blob/13bed25004df4c89f8bcba9558b571b8ed962bd0/rust-modules/base/src/surface.rs#L10-L25)
+alongside 4K video support. That media path does not demonstrate a usable 4K OpenGL graphics path
+for Luma; bypassing the browser does not by itself reconfigure LG's graphics output pipeline.
+
+### Frame profiling
+
+`--profile-frames N` forces redraws and measures swap-to-swap intervals after ten warmup
+presentations. Hidden windows pause profiling. Capture stalls are excluded. CPU submission is
+not a GPU timestamp, and `--frames` counts event-loop iterations, not presentation rate.
+Inspect `window`, `drawable`, `drawable_is_4k`, `last_presented`, `capture` and `profile` in JSON.
+Do not infer 60 fps from a successful VSync request; measure actual TV pacing and transitions.
+`LUMA_PROFILE_SKIP=wallpaper,image,app,shape,gradient,shadow,text` (or `all`) leaves those draws
+out, to find which part of a scene costs GPU time. On an LG webOS 5 TV (Mali-TDVX) the cost
+tracks covered area: a full-screen layer takes about 7 ms at 1080p, and MSAA costs nothing
+measurable.
+
+### Partial redraw
+
+Each frame redraws only what changed since the frame its back buffer holds. `src/damage.rs`
+compares consecutive scenes command by command, realigning after inserted or removed commands
+such as a focus ring; the union of changes since the buffer's frame (EGL buffer age) is the only
+area cleared and drawn, with a scissor intersected with each clip, and commands entirely outside
+it are not laid out. `EGL_KHR_partial_update` also tells the driver which tiles to keep (webOS
+Mali); `EGL_EXT_buffer_age` alone still allows the smaller redraw. The EGL entry points come from
+the libEGL SDL loaded, and only with a current EGL context, so GLX/CGL/WGL contexts always draw in
+full. Unknown buffer ages, changed clip or fade state, a new drawable and screenshot captures draw
+the whole frame, as does `LUMA_PARTIAL=0`. The startup log names the mode
+(`Luma partial redraw: …`).
+
+`LUMA_DAMAGE_VERIFY=1` compares every frame with the same scene drawn in full offscreen at the
+window's sample count and reports differing pixels in the diagnostics (`damage_verify`, with the
+full frames as baseline). `--profile-frames` diagnostics include `redrawn_fraction_mean` and a
+per-frame `timeline` of interval, compose, render and swap time and redrawn share.
+
+Full-screen translucent fills drawn straight over the wallpaper (the Recents backdrop and
+gradient) each map a pixel p to p * (1 - a) + c * a, so together they are p * m + k. The renderer
+draws the wallpaper once with m and k per vertex (16 strips keep gradients' colour-alpha products
+exact) instead of one full-screen pass per fill. During the Recents crossfade these fills sit
+beneath the outgoing interface rather than over it, so they fold in while both fade.
+
+### Demand-driven page preparation
+
+Hidden Apps and Settings pages are prepared only when opened. Their first visit pays for text
+layout, new glyph outlines, logo meshes and GPU uploads; subsequent visits reuse bounded caches.
+Installed icon decoding still runs on its artwork worker, prioritizing visible cards. Inventory
+refreshes no longer schedule hidden-page rendering on the SDL thread, where that work could block
+Home relaunches and input even while Luma was behind another app. System Home relaunches also
+close the drawer immediately instead of replaying its closing animation.
+
+The explicit diagnostic script action `prewarm` still builds hidden scenes without drawing them
+(`Renderer::prepare`); the TV log reports each (`Luma prewarm: …`). The profiling timeline records
+first-use work per frame (`glyph_ms`, `vector_ms`, `image_ms`).
+
+On webOS, after the first populated frame, Luma composes the Apps page and each Settings section
+once. Their images (drawer surfaces, wallpaper thumbnails) decode on one background worker. Each
+visible, non-animating loop pass then spends up to 4 ms uploading decoded images, loading logo
+meshes and tessellating text a few runs at a time, and the loop wakes every 16 ms while such
+work remains. Shared image paths decode once. The result queue holds at most one decoded image,
+with at most one more held by the worker, so hiding Luma or animating cannot accumulate all
+drawer surfaces in CPU memory. On an LG 49UN71006LB (webOS 5.6.2) the first Settings opening
+fell from a 74 ms to a 46 ms frame and the first Background section from 184 ms to 50 ms, with
+no first-use loading left in either. `LUMA_IDLE_PREPARE=0` turns this idle
+preparation off for comparisons.
+
+## TV startup diagnostics
+
+SAM passes launch metadata as a JSON object in `argv[1]`. The CLI skips that object while leaving
+the original process arguments available to SDL/libhelpers. To expose the actual developer-mode
+sandbox's stdout/stderr, close Luma and run in the TV's root SSH shell:
+
+```sh
+APP=/media/developer/apps/usr/palm/applications/com.monsluma
+XDG_RUNTIME_DIR=/tmp/xdg RUST_BACKTRACE=1 /usr/bin/jailer \
+  -t native_devmode -i com.monsluma -p "$APP" \
+  "$APP/luma" '{"@system_native_app":true,"nid":"com.monsluma"}'
+```
+
+Startup prints accepted launch parameters, SDL driver, actual sample count, cumulative stage
+timings, first-frame latency and vector-text cache size. Timings begin inside the executable and
+exclude SAM/jailer process-launch overhead. The IPK is unpacked at install, not every launch.
+A previous vector-font startup on the development TV presented its first frame in 399 ms;
+new rendering paths still need their own hardware comparisons. SDL helper `getAppInfo` or
+`getSystemSettings` registration calls can report permission warnings; they have not blocked
+the verified interface/inventory runs. Normal launch/relaunch behavior should be checked too.
+
+The native adapter registers LS2 connections from the executable and calls `LSCallOneReply`.
+Anonymous names avoid collisions with SDL's registration; the hub still applies the executable's
+role. `luna-send-pub -a` app impersonation is rejected on the development webOS 26 TV and is not
+used; the only `-a` use is the root system-bus `luna-send` that holds a staged Home's lifecycle
+registration (see [Home lifecycle on webOS 10/11](#home-lifecycle-on-webos-1011)). Native requests run on one worker's private GLib context with a 6.5-second budget and 2 MiB
+reply limit. Errors include URI and the bus refusal. Fixed inventory commands run via elevated
+Homebrew Channel `exec`, parsing complete multi-line `luna-send -n 1` JSON replies. Input-read
+failures preserve the last valid inputs. No failed inventory read substitutes demo apps on TV.
+
+### Home Chooser integration
+
+On native webOS, Luma requests `SDL_WEBOS_ACCESS_POLICY_KEYS_HOME` before video initialization
+for every launch, not just legacy Home takeover. When the compositor delivers Home to Luma's
+foreground surface, it returns directly to the Home tab through `State::return_home`, dismissing
+overlays and saving in-progress keyboard edits. Repeated Home stays at the root, without exiting
+or opening Recents. Ordinary tile launches receive the same behavior, even when Luma is not the
+selected launcher. Desktop key handling is unchanged.
+
+This is a native window policy, not a global key filter or a Home Chooser API call. It adds no
+installation permission and works independently of the inventory/icon API integration.
+TV verification is pending: check Home from Apps, Settings, overlays and the root, repeated presses
+and holds, opening Luma from its tile without selecting it as Home, launching another app and
+pressing Home, and changing the selected launcher. A platform relaunch after the key is safe for
+navigation, but actual compositor delivery and background routing must be verified on hardware.
+
+The installed `appinfo.json` declares `appCategory: ["home"]`, so
+[Home Chooser](https://github.com/webosbrew/home-chooser/blob/main/docs/launcher-api.md) can select
+Luma under `com.monsluma`. Keep the window full-screen (no `defaultWindowType: "overlay"`):
+Home Chooser uses this distinction for its empty-screen policy. Back must not exit the root Home.
+
+`handlesRelaunch: true` and `nativeLifeCycleInterfaceVersion: 2` match Luma's explicit
+`registerApp` subscription under `com.monsluma`, submitted through SDL/libhelpers' existing
+app-named LS2 connection. Disabling SDL automatic lifecycle registration does not release that
+bus name, so Luma must not open a second connection claiming it. SDL automatic lifecycle
+registration is disabled before video initialization to avoid competing subscriptions.
+On `relaunch`, Luma returns to its Home scene, restores/shows/raises the existing window and
+refreshes inventory; on `close` it exits. Submission is nonblocking, and a submission failure is
+logged rather than aborting before the first frame. Every reply is logged with
+`Luma lifecycle (shared libhelpers)`. This needs neither root nor app-ID impersonation.
+`noSplashOnLaunch: true` avoids SAM splash surfaces for the native launcher. Home Chooser
+launches retain `APPID=com.monsluma`; do not classify them as `options.webos_home`, which
+is reserved for the unchanged legacy takeover paths. On a TV, verify that background Home
+presses deliver relaunch events, preserve Luma's PID and actually focus the existing window;
+desktop tests do not establish SAM or compositor behavior.
+
+Only the `home` category is required for selection. The optional
+`org.webosbrew.homechooser.applications` permission is not declared, so Luma can still install
+without Home Chooser. Existing inventory/artwork and privileged app-management paths remain
+unchanged. A separate follow-up will introduce API calls through SDL/libhelpers' app-named
+handle rather than Luma's anonymous platform connections.
+
+Disable the legacy takeover, autostart and any Input Hook Home mapping before selecting Luma.
+Home Chooser owns stock-Home suppression and boot recovery; do not run both integrations.
+For manual TV verification: select Luma, launch an app/input and press Home repeatedly, check
+Back at the root and within settings, cold-boot, switch back to LG Home, and test removal of the
+selected launcher. Check SAM's running list for LG Home after selection and after a reboot;
+Home Chooser documents that webOS 5 keeps it loaded until restart. Host metadata tests do not
+verify compositor behavior or memory savings on hardware.
+
+### Optional native Home integration
+
+`tv/home.sh` and the native Rust `luma-helper` executable are packaged beside `luma`. They are a root-only, explicit integration
+for webOS 10/25 and 11/26 (and webOS 5/6 and 9/24, see below). `enable` stages a native manifest with ID `com.webos.app.home` and
+symlinks to the installed executable, libraries and assets under `/var/lib/luma-home/app`, then
+bind-mounts it over `/usr/palm/applications/com.webos.app.home`. SAM rereads that one app through
+`blockSystemApp` followed by `releaseBlockSystemApp`, including `forceBlockSystemApp: false` when
+the TV schema requires it. The script verifies the reported manifest before stopping the previous
+Home process. It attempts to restore LG Home if applying the mount or refreshing SAM fails.
+
+Before staging, `enable` closes the normal Luma instance with `closeByAppId` and waits up to five
+seconds for it to leave the running list. The TV's `close` endpoint identifies a process, so passing
+the package ID there can return `no app matched by pid`. If closing reports an error, the script
+rechecks the running list and proceeds only if the normal instance has already exited.
+
+Root-shell calls use `luna-send -n 1` on both firmware versions, with bounded stdout/stderr
+capture and operation-specific diagnostics for empty or invalid replies. `-t 1` is timing mode:
+it logs the payload to stderr and writes timing summaries to stdout, not a JSON response.
+
+The `enable` shell entry point prints the change summary and requires a `y`/`n` confirmation
+before creating the state directory, acquiring the lock or invoking the installer. Only `y`/`Y`
+proceeds. `n`/`N` or end-of-input cancels, and other input repeats the prompt. The boot hook and
+`apply` remain non-interactive, and `disable`/`restore` remain available without confirmation.
+
+The native CLI accepts SAM's Home `nid` and gives SDL the matching Home surface identity. The
+executable itself stays at its installed path for LS2 authentication, `$ORIGIN/lib`, asset discovery
+and preference selection. Opening Luma's normal tile while the Home mount is active redirects to
+the Home instance. The scripts do not create a browser wrapper or change the package's app ID.
+
+`64-luma-home` reapplies the mount from a detached boot hook. The existing TV Home Auto Launch
+and Quick Start+ settings determine whether power-on opens Home. Until the hook applies, LG Home
+can still appear. This integration does not change those settings or install a remote-key filter.
+`disable` (also `restore`) removes the mount, refreshes LG's manifest, stops the native Home
+instance and removes the boot hook. The copied restore scripts remain in `/var/lib/luma-home`
+even if the installed package is removed. Disable the standalone `65-luma` cold-boot hook before
+enabling this integration.
+
+Build and script checks cannot establish native Home compatibility. Manually verify Home, Back
+out of the last app, standby wake with the TV's chosen Quick Start+ setting, a full cold boot,
+saved preferences and restoring LG Home. The broader webOS 6+ app compatibility statement does
+not establish Home-replacement support on older firmware.
+
+### Running in place of LG's Home executable (webOS 5/6/24)
+
+On webOS 5 the manifest takeover above does not apply: SAM restarts a v1 native Home on every
+Home launch. A root integration can instead bind-mount the installed `luma` executable over LG's
+`/usr/bin/com.webos.app.home`. SAM then starts it with LG's own Home manifest and LS2 role, which
+is bound to that executable path. Luma detects this (`platform::runs_as_lg_home`) and:
+
+- disables SDL's own app registration, which cannot reach the bus under LG's Home role, and
+  registers with SAM itself through `registerApp` (lifecycle v2) on its own LS2 connection.
+  `luna::subscribe` waits up to 10 s for SAM's first reply (`registered`); a failed connection,
+  call or refused registration is a startup error, so Luma exits and SAM starts Home afresh.
+  Home-replacement mode also claims SDL-webOS's Home key, returning directly to the Home tab
+  when SAM does not relaunch an already-foreground Home. Normal app-tile launches do not claim it.
+  `relaunch` returns to Luma's Home tab, dismisses overlays, raises the window and refreshes
+  the inventory. Keyboard edits are saved before leaving their subpage. `close` and a later
+  `returnValue: false` (registration lost) quit. SAM keeps the process across Home launches and
+  standby (`pause`, reason `keepAlive`) instead of restarting it;
+- resolves `assets/`, `lib/` (extra RPATH) and the static splash from the installed package,
+  since `current_exe()` names LG's path. Production Homebrew Channel installs under
+  `/media/cryptofs`, developer installs under `/media/developer` and system installs under
+  `/usr/palm/applications` share the lookup list in `tv/install-directories.txt`. Library search
+  retains `$ORIGIN/lib` first and includes all three locations before Rust startup. Native
+  discovery validates the package manifest and matches the executable by device/inode, so assets
+  and static Home splash staging use the source package even when developer and production copies both exist.
+  A missing or unrelated source package is an explicit startup error;
+- writes its stderr to `/tmp/luma-home.log`, because SAM discards a system app's output;
+- skips the per-icon elevated-service fallback for installed artwork: as root every file is
+  readable, so that fallback would only spend seconds per icon to fail the same way.
+
+`tv/home.sh` chooses this method (`"method": "executable"` in `state.json`) on webOS 5/6 and 24 (9.x) when LG
+Home's manifest is native, starts `file:///usr/bin/com.webos.app.home` and declares
+`nativeLifeCycleInterfaceVersion: 2`. `enable` and the boot hook bind-mount the installed
+executable over that path, stop the previous Home process and open Home if it was in front (or
+on `enable`). Luma in front within about 15 s is the success condition, with one repeated launch
+after 6 s, because SAM can accept the first launch right after the old process stopped without
+starting anything; otherwise the mount is removed again. A mount whose source is Luma's executable
+counts as its own also after a package update (`//deleted`) and is replaced; any other mount over
+LG's executable is refused. `disable` unmounts (lazily while Home runs), stops Luma and reopens LG
+Home if Home was in front. While mounted, `/var/run/luma-home` names Luma, so a normal
+tile launch redirects to the Home instance: the tile's jail sees `/usr/bin` without the mount but
+shares `/var/run`, which is volatile like the mount itself. LG's file stays underneath, and a cold boot
+without the hook gives LG's Home back. Verified on an LG 49UN7100
+(webOS 5): Home key to Luma in about 0.4 s instead of a restart of about 2 s.
+
+webOS 24 (9.x) also uses this method because its SAM has no `releaseBlockSystemApp` to reread a
+mounted Home manifest. The author verified takeover, same-process Home-key relaunch and cold-boot
+reapplication on one LG OLED65G46LA (2024 G4), running `9.2.4-48`. A
+[community report](https://github.com/MonsLuma/lg-luma/issues/225) also confirms executable takeover,
+cold-boot reapplication and repeated Home-key activation on an LG 50QNED816RE running `9.2.2-61`
+with Luma 2.18.0. The reporter initially saw LG Home on the first startup after enabling Quick
+Start+, with subsequent startups and wakes behaving as expected. This does not verify
+same-process relaunch or early-boot timing on that model; treat this path as experimental rather
+than a claim of support for every webOS 24 TV.
+
+### Home lifecycle on webOS 10/11
+
+With the staged manifest (see [Optional native Home integration](#optional-native-home-integration)), SAM starts Luma's own executable for `com.webos.app.home`, but
+never as a registered app: on every Home key it kills Luma and starts it again. Running in place
+of LG's executable is not an option here, because LG Home's role
+(`/usr/share/luna-service2/roles.d/com.webos.app.home.app.json`) is app-ID based
+(`"appId": "com.webos.app.home"`, names `com.webos.app.home-*`), not bound to a path, and Luma's
+role only allows `com.monsluma` or an anonymous name.
+
+The staged Home runs as root, and as root the system-bus `luna-send -a` may act for an app ID.
+So when `options.webos_home` is set outside LG's executable path and the effective user is root,
+Luma calls `luna::subscribe_as_app`, which runs `app_subscription::subscribe` with a child
+`luna-send -a com.webos.app.home -i` that holds
+`registerNativeApp`. SAM expects lifecycle v1 for this manifest and refuses `registerApp` with
+"unmatched method with nativeLifeCycleInterfaceVersion". v1 names its events in `message` rather
+than `event`; `platform::Lifecycle::from_reply` reads both and feeds the same `relaunch`/`close`
+handling as v2. The staged manifest does not copy `nativeLifeCycleInterfaceVersion` from
+`appinfo.json`: with version 2 in the manifest, SAM refuses `registerNativeApp` with the same
+error, and Luma starts again for each Home key.
+
+- Startup does not wait for SAM. Until it answers, Home is simply unregistered.
+- When SAM starts Home with a nonempty `preload` launch parameter, Luma creates its window
+  hidden and starts unfocused, without presenting frames. A later lifecycle `relaunch` uses
+  the existing restore/show/raise path. This applies to both Home identities and integration
+  methods, independently of registration success; normal Luma tile launches are unchanged.
+  Manually verify that preload leaves an active app or HDMI input in front, Home reveals Luma,
+  and Home still works with registration refused or `/var/lib/luma-home/no-lifecycle` present
+  (SAM's restart fallback). Hidden-window behavior requires TV verification.
+- No answer within 10 s, a refused answer or the child ending before an answer kills and reaps
+  the child and leaves Home unregistered, as before this integration: SAM restarts it per Home
+  key. Once SAM has accepted the registration, losing it (a later `returnValue: false` or the
+  child ending) quits Luma, as on the v2 path, so SAM starts Home afresh.
+- The child gets `SIGKILL` when the thread that started it (Luma's main thread) ends
+  (`PR_SET_PDEATHSIG`, re-checked against the parent PID after arming). A registration left with
+  nobody handling its events leaves the Home key dead and a black screen after leaving an app.
+- On `relaunch` Luma restores, shows and raises its window (on both lifecycle paths). If a
+  relaunch arrives while Luma is not both focused and visible, `platform::ForegroundCheck` waits
+  3 s for `FocusGained` or a remote key, which only reach the focused surface. `Shown` and
+  `Restored` do not count, because `SDL_ShowWindow` emits `Shown` itself whether or not the raise
+  reached the screen. Without confirmation, Luma assumes it cannot bring itself forward on this
+  firmware: it creates `/var/lib/luma-home/no-lifecycle` and ends the registration, which quits
+  it, so SAM starts Home afresh. While that file exists, Luma does not register and Home behaves
+  as before. Delete it to try again.
+- A setup error after the child started (e.g. a thread cannot be created) kills and reaps the
+  child before returning the error, so no registration is left behind while Luma keeps running.
+- stderr goes to `/tmp/luma-home.log` in this mode too. Replies are logged as
+  `Luma lifecycle: …`, the helper's end as `Luma app subscription ended (was registered: …)`,
+  and window visibility and focus changes as `Luma window: …`.
+- `app_subscription` has no LS2 dependency, so its host tests run it against fake `luna-send`
+  scripts: replies and noise, refusal, silence, an early exit, a registration lost later, and
+  failed thread starts. `ForegroundCheck` has its own tests, including relaunch → `Shown` without
+  focus.
+- SDL's own app registration (`SDL_WEBOS_REGISTER_APP`) is left as it was for the staged
+  manifest. It does not register Home there (SAM restarted Luma per Home key with it enabled),
+  and disabling it would change startup on a path without a reason seen on a TV.
+
+Verified on an LG OLED65C36LC (webOS 26, 11.2.0-3701): without registration the Luma PID changes
+on every Home key. With it, the PID stays the same across Home presses and Back out of apps, SAM
+sends `relaunch` with `launchType: homeKey`, Luma comes to the front, and it registers again after
+a cold boot. SDL's own registration logs `Failed to register app: Failed to get
+nativeLifeCycleInterfaceVersion` at startup there, without effect. That the compositor sends
+`FocusGained` after such a relaunch, which the watchdog relies on, shows in the `Luma window:` log.
+
+## Manual extra-app preview
+
+```sh
+pnpm dev --test-extra-apps 120
+```
+
+On the TV, add `--test-extra-apps 120` after the JSON argument in the jailed command above.
+This explicitly appends up to 300 labeled non-launchable cards to a successful real inventory,
+using its apps as artwork/category templates. It uses `scroll-preview-preferences.json`,
+initialized from normal choices once. Favoriting test cards exercises long Home strips without
+changing normal favorites. Ctrl+C then a normal launch restores real inventory/preferences.
+The placeholder cards are never a fallback for an inventory failure.
+
+## Storage, weather and languages
+
+TV preferences live in an app-owned persistent directory outside the installed executable's
+payload. Startup probes `/media/developer/<appid>/`, `/media/developer/temp/<appid>/` and
+`/media/internal/.<appid>/`, selecting a directory the jailed app can actually create and write.
+Production `/media/cryptofs` installations prefer internal storage. `/media/developer/temp` is
+on the persistent developer partition, not the reboot-cleared `/tmp`. No settings are placed
+in `/tmp` and no system/app-payload permissions are widened. Root Home takeover reuses these
+same app-owned directories, preferring existing app-owned preferences over root-owned fallback
+files left by an earlier takeover. It does not merge or delete duplicate preferences. Preference
+and weather-cache saves retain the directory owner's UID/GID so the normal app can still read
+them after Home is disabled. Symlink storage directories remain rejected. The executable Home
+method uses its source installation for storage precedence and legacy migration, not LG's
+`/usr/bin` executable path. Existing JSON preferences and a
+valid weather cache from beside this installation's old executable are imported once, without
+overwriting the chosen destination. Invalid existing preferences still report an error.
+Startup prints `Luma persistent storage:` with the chosen path. Desktop preview retains the legacy
+`$XDG_CONFIG_HOME/luma-native/preferences.json` path, or `~/.config/luma-native/preferences.json`,
+so existing preview choices survive flattening. `--preferences PATH` isolates a manual run.
+Invalid preference files report an error rather than being overwritten. Writes use atomic
+temporary-file renames; use one instance per preferences file. Browser local storage is not
+migrated into native JSON preferences.
+
+Weather Location searches cities/postcodes only on explicit Search. Forecasts run when Home is
+visible, the widget enabled and a city configured. ureq/rustls uses embedded certificate roots,
+an eight-second timeout, no redirects/proxy and 256 KiB reply limits. Search/forecast/cache writes
+have separate workers and generation IDs, avoiding stale responses overwriting current state.
+Fresh Celsius readings are reused for 15 minutes; valid saved data lasts up to six hours and
+failures with a usable saved reading retry after five minutes. Without a reading, retries happen
+after 10, 20, 30, 60 and 120 seconds, then every five minutes while Home is visible. Success or
+a location change resets this bounded startup backoff. Unit changes convert unrounded cached Celsius immediately.
+Removing a city clears its cache. The `.weather.json` sidecar uses Unix-seconds timestamps.
+Mock servers accept only literal loopback HTTP origins and are refused in TV builds.
+
+`assets/messages.json` supplies Catalan, Czech, Dutch, English, French, German, Hungarian, Italian,
+Polish, Portuguese (Brazil), Russian, Simplified Chinese, Spanish, Swedish, Traditional Chinese and
+Vietnamese, including locale formatting and weather labels. App/device names and saved city
+names remain real data. No geolocation,
+runtime font/translation services or telemetry are used. Weather attribution: Open-Meteo,
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Update availability
+
+On interactive desktop or TV startup a separate worker checks
+`https://github.com/MonsLuma/lg-luma/releases/latest/download/repo.json` once per process automatically.
+**Settings → System → Check again** retries on the same worker, with one request in flight at a time.
+It only reads the `com.monsluma` package/manifest version and compares numeric major/minor/patch
+components with the compiled version. Equal, older, malformed or prerelease versions do not offer
+updates. HTTP is HTTPS-only with bounded redirects, a ten-second timeout, a 256 KiB reply limit and
+no proxy; failures are logged without interrupting launch and the status card offers retry.
+Scripted captures and simulated update previews do not contact GitHub. Interactive desktop checks
+use the same endpoint and worker as TV. The card shows the current version and only reports
+**No newer version found** after a successful check, never while unchecked or offline.
+A newer version shows an **Update available** notice and a **Settings → System** card with both
+versions. Its **Install {version}** button explicitly starts installation on interactive TV runs.
+Only the inner action button is focusable/clickable; the surrounding card displays status.
+The read-only checker never downloads an IPK. A separate installer worker rechecks release metadata,
+requires the exact offered version, and accepts only this project's ARM release assets with a bounded
+size and SHA-256. It downloads into a private random directory and verifies both before handing off
+to `tv/self-update.sh`, detached through Homebrew Channel's root service into a systemd unit.
+The handoff escapes dollar signs for systemd as well as quoting for the
+exec service's shell, so systemd cannot expand the embedded script before `/bin/sh` runs it.
+The installer locks, stages and re-verifies a root-owned copy, waits for installation completion and
+checks the installed version before reopening Luma. Home takeover refreshes from the new package;
+failed reapplication attempts verified LG Home recovery. Atomic attempt-specific results and a log
+persist in `/var/lib/luma-update`. The card displays progress, ignores repeated presses while busy,
+and returns to **Check again** after failure. On restart the installer worker observes an unfinished
+attempt or reports its persisted failure. Desktop and scripted/simulated runs cannot install.
+
+Preview the update card without a network request:
+
+```sh
+cargo run -- --test-update-version 99.0.0 --script settings,down,down,down,down,right
+# Alternatively: LUMA_TEST_UPDATE_VERSION=99.0.0 cargo run
+```
+
+The flag overrides the environment variable and accepts the current or a newer numeric version.
+Use the current version to preview the up-to-date card and **Check again** without HTTP. It is logged as
+a simulated update, stored only in memory, and disables the public feed check even on TV. Open
+**Settings → System** to see it. The install action is rejected locally without HTTP, Luna calls or
+package installation in these previews.
+
+## Compatibility
+
+Luma's native startup, rendering and app/input discovery have been verified on rooted webOS 26.
+External testing confirms compatibility with webOS 6 and newer. On webOS 26 use elevated Homebrew Channel
+0.8.0-rc1+ for `lunabus.query`. Root SSH execution does not establish the normal jailed caller
+permissions; check TV-menu startup, launching/reopening and remote/pointer behavior manually.
+
+[webOS Homebrew Can I Use](https://www.webosbrew.org/develop/caniuse) lists firmware library
+versions. Its [library guide](https://www.webosbrew.org/develop/guides/library-version) maps
+internal releases to marketing names: 7/22, 8/23, 9/24, 10/25, 11/26. SDL-webOS's newer
+[`2.30.12-webos.6`](https://github.com/webosbrew/SDL-webOS/releases/tag/release-2.30.12-webos.6)
+reports hotplug verification on webOS 3.4, 4 and 10. That is subsystem evidence for a newer
+prerelease than the pinned `.5` library, not a full Luma compatibility guarantee.
+
+## TMDB poster rails
+
+The Home rails for the active content tab (Anime, Movies or Series) show six posters at a time. The window moves every `TMDB_ROTATE_EVERY` (12 seconds) and wraps around the 20 results of the loaded page.
+
+- `src/state.rs`: `tmdb_cards` takes the window for the current rotation, `tmdb_poster_keys` lists the posters on screen, and `rotate_tmdb_rails` moves the window. Rotation pauses off Home, while an overlay or the IPTV search is open, and while a card or the movie banner has focus, so the rails stay still under the banner and Back lands on the same title. The Series rails leave out Japanese animation (genre 16 with origin `JP`), so the Anime tab is the only place it appears.
+- `src/tmdb_images.rs`: `PosterCache` is the SDL-thread bookkeeping (requested, in flight, failed, on the GPU). `PosterFetcher` downloads and decodes on its own thread: HTTPS only, no redirects, no proxy, bounded size. Only `image.tmdb.org` is contacted and only plain file names from the poster path are accepted.
+- `src/main.rs`: finished posters are uploaded on the SDL thread before the frame is built. A card draws its poster only once the texture is on the GPU; until then it shows its title alone.
+- OK on a movie card opens its detail banner: a larger backdrop, title, year, rating, synopsis and a Play button. Play opens the IPTV search for the title, and the first match takes focus when the results arrive. The banner loads one `w780` backdrop (`tmdb_images::backdrop_key`) that is dropped with the other posters, so it does not grow memory. OK on a series or anime card opens its seasons, as before.
+- Favourites: hold the green button for 2 seconds on a focused card or banner to star it, and hold it again to remove it. A quick press of green opens the favourites overlay, with rows for Anime, Movies and Series; OK on a favourite opens the same banner or seasons view as its card. Each favourite is stored in `tmdb_favorites` in the preferences with its own title, year, rating, synopsis and poster and backdrop paths, so the overlay does not need the rails loaded. Its posters are requested only while the overlay is open.
+- OK on a movie result launches LG-IPTV (`com.sharktie.iptv`) with `{"action":"play_movie","movie_id":…,"ext":…}`; a series result launches `{"action":"play_series","series_id":…}`. These are the deep links LG-IPTV already handles, so Luma never resolves stream URLs itself.
+- `State::warm_iptv_catalog` (called once at start-up in `src/main.rs`) starts the catalog download as soon as the Xtream profile is set, so the first search does not wait for it. Catalog responses may be up to 256 MiB; `src/iptv_search.rs` reads them through a bounded body reader.
+- On Home, Energy Saving and the screen-off timer are pills centred under the dock (`dock_status_pills` in `src/view.rs`); they are not dock tiles. The row is the TV's Soneca (`time` › `sleepTimer`, the sleep timer that turns the TV off), not the picture's auto screen-off. It shows only its name until OK arms it: OK then steps 10, 20, 30, 60, 90, 120, 180 and 240 minutes, then Off (`off`), and each step counts down from the moment the TV confirms it. The TVs reject 7 and 15 with "No matched extended item". Energy Saving does not affect it.
+- Gotcha: `Scene::fade` turns `Draw::Image` into `Draw::TintedImage`, so tests that look for images must accept both.
+
+Unit tests run on the host with `cargo test --bin monsluma`. They must not call TMDB or any IPTV server.
+
+## Checks and CI
+
+Rust behavior tests cover navigation, preferences, localization, rendering geometry and weather
+state without a TV. `tests/` scripts exercise actual desktop framebuffers and mock HTTP responses
+for navigation, persistence, pointer input, translations/CJK, weather limits/cache/races and
+profiling. They contact no live weather APIs or television. On Linux:
+
+```sh
+pnpm format:check
+pnpm check
+pnpm test
+pnpm assets
+xvfb-run -a pnpm test:smoke
+```
+
+CI prepares checks, unit tests, native assets and the desktop binary once. Four independent
+jobs run navigation/rendering, the brand gallery, mocked weather and translations in parallel,
+each with its own Xvfb display, scratch preferences and diagnostic artifact. They consume a
+same-run tar archive that preserves the binary's executable mode and use `LUMA_SMOKE_SKIP_BUILD=1`
+to avoid compiling the same executable again. Local smoke commands still build by default.
+The ARM package job runs alongside these suites using the shared assets, cross-links with a
+pinned Linux SDK, inspects/normalizes the actual IPK and generates checksums/feed. The existing
+**Rust checks, rendering, and native package** check remains as an aggregate that requires every
+preparation, smoke and package job to succeed. It uploads release/rendering artifacts on PRs,
+main-branch pushes and manual runs. `pnpm check` also validates synchronized release versions,
+and `pnpm test:release` covers version synchronization and the publish gate, including the real
+Changesets version command in an isolated fixture. Host CI cannot prove hardware compatibility,
+small-text quality or presentation frame rate.
+
+### PR test IPKs
+
+`.github/workflows/pr-test-ipk.yml` runs **PR Test IPK** whenever a PR is opened, reopened or
+receives new commits, including fork PRs and drafts. It automatically builds the exact PR head
+commit and uploads the verified ARM IPK and `sha256sums`. One bot comment is created or updated
+with the full commit hash, workflow run and artifact download link. Failed or cancelled builds
+update the same comment with their status; superseded commits cannot overwrite the latest head's
+comment. Downloads are GitHub artifact ZIPs, require signing in and expire after 14 days.
+
+The workflow uses only the `opened`, `synchronize` and `reopened` PR events, without a deployment
+environment or required reviewers. Each new commit cancels the previous run. It becomes active
+after it is merged into the PR's base branch; reopen an existing PR to request its first build,
+or rerun a workflow to rebuild the same commit.
+
+Only the build job checks out PR code. It has read-only repository access, no persisted
+checkout credentials and no shared build caches. A separate job with comment-writing permission
+uses the trusted base-branch workflow and GitHub's artifact API without checking out PR code.
+The package keeps the normal `com.monsluma` identity and version, so installing it replaces
+the existing Luma app. These builds are for manual TV verification; the ordinary CI checks still
+run independently.
+
+## Releases
+
+Add a changeset to feature/fix PRs that should be included in the next app release:
+
+```sh
+pnpm changeset
+```
+
+Select `lg-luma`, choose patch/minor/major and describe the change. Commit the generated file
+under `.changeset/` with the PR. Documentation-only and maintenance PRs that do not need a release
+can omit it. Keep the existing app version in ordinary PRs.
+
+`.github/workflows/changeset-status.yml` adds a Changesets status check and maintains one comment
+per PR, including fork PRs. It reports the requested release types or notes that a PR without a
+changeset will not request an app version bump. For code or behavior changes, add a changeset
+using semantic versioning: **patch** for backward-compatible fixes, **minor** for backward-compatible
+features, or **major** for breaking changes. The comment is informational, so documentation-only
+and maintenance PRs can still merge without a release changeset. It updates when a PR is opened,
+reopened, edited, marked ready or receives new commits, and skips the generated Version Packages
+PR. The workflow becomes active once it is merged into the PR's base branch. It uses
+`pull_request_target` with a read-only status job and a separate comment-writing job, without
+installing dependencies or running code from the PR.
+
+After changesets merge into `main`, `.github/workflows/release-pr.yml` creates or updates the
+**Version Packages** PR on `changeset-release/main`. Changesets combines the pending notes using
+the highest requested bump. The custom `pnpm version:release` command updates `package.json`
+and `CHANGELOG.md`, then synchronizes `appinfo.json`, the root `Cargo.toml`, the `luma` entry in
+`Cargo.lock`, and the versioned IPK examples in `readme.md`. Dependency pins and supporting Rust
+crate versions are preserved. The package stays private and is never published to npm.
+
+The generated PR receives the same CI build as ordinary PRs. Since PRs created with GitHub's
+built-in token do not trigger `pull_request` workflows, the release workflow explicitly dispatches
+`ci.yml` for the version branch. Enable **Settings → Actions → General → Allow GitHub Actions to
+create and approve pull requests** in the repository. No additional token or npm secret is needed.
+
+Review and merge the version PR when ready to release. Only a main-branch push associated with
+that merged, same-repository PR and a numeric version increase can enter the publish job. It must
+also pass the existing checks, desktop smoke tests and native packaging build. Ordinary merges,
+unmerged PRs and manual CI runs do not publish. To retry a failed publication, rerun the original
+CI run for the merged version PR's main-branch commit.
+
+The Actions graph now shows **Release eligibility → shared preparation → four parallel smoke
+suites + ARM package → aggregate validation → Publish release and Homebrew feed**. Eligibility
+runs on PRs and manual dispatches too, explicitly reporting validation-only rather than leaving
+a skipped job to interpret. The **Release rollout summary** runs even when earlier jobs fail,
+listing stage results, the run/artifact link, release eligibility and retry instructions.
+The Release PR workflow also links the generated Version Packages PR and explains the rollout
+in its summary and PR body. A version-branch dispatch validates only, while the main push after
+merging is the publication candidate. Shared assets and release artifacts are always from that
+same workflow run and commit, never from a previous PR build.
+
+Publication retains the existing guards: an already-published version is skipped, a draft can be
+resumed, and a tag pointing at another commit requires a new app version. `pnpm version:check`
+checks synchronization without writing files. `pnpm version:sync` repairs metadata from the
+current `package.json` version without calculating a bump. `pnpm version:release` is reserved for
+the automated version PR.
+
+Homebrew Channel's details page reads `packages[].shortDescription` (or `fullDescriptionUrl`),
+not `manifest.appDescription`. The feed generator writes the root app metadata description into
+`shortDescription` and `manifest.appDescription`. It also copies `assets/homebrew-description.html`
+to `dist/description.html` and sets the package's `fullDescriptionUrl` to that version's release
+asset. Homebrew Channel prefers this HTML description when the URL is present. CI uploads the
+HTML alongside the feed and IPK, so the feed and its description must be published together.
+The generator also writes `dist/com.monsluma.manifest.json`, containing exactly the app manifest
+embedded in `repo.json`. CI publishes it with every release for the central webOS Homebrew repository's
+`manifestUrl`, using `https://github.com/MonsLuma/lg-luma/releases/latest/download/com.monsluma.manifest.json`.
+This standalone manifest is not a replacement for the custom repository's `repo.json` feed.
+
+Key modules: `state.rs` focus/preferences, `view.rs` geometry, `renderer.rs` GPU caches/draws,
+`font.rs` lazy metrics/outlines, `vector.rs` GPU mesh upload, `platform.rs` worker/inventory,
+`luna.rs` LS2, `weather*.rs` scheduling/HTTPS/cache, `storage.rs` atomic JSON, and `main.rs` SDL loop.
+
+### Home-key routing on webOS 5/6 (#109)
+
+`home.sh status` reports the selected `homeId` and installed Home candidates. `mounted`,
+`enabled` and `bootHook` describe integration files, not a successful remote Home-key test;
+`homeKeyVerified` therefore remains `null` (unknown). LG Home can be an overlay, so foreground app
+identity alone is not sufficient evidence that Luma rendered or received the Home key.
+
+If diagnostics on the affected TV establish that Home opens `com.webos.app.fullhome`, disable
+existing takeover first, then explicitly select that target:
+
+```sh
+sh /var/lib/luma-home/home.sh disable
+sh /media/developer/apps/usr/palm/applications/com.monsluma/home.sh enable /media/developer/apps/usr/palm/applications/com.monsluma com.webos.app.fullhome
+```
+
+Use the installed package directory on production installations. The selected target is saved
+for boot, package reapply and restore; no input remapping or Linux key-code assumption is used.
+The original `home` target remains the default. Press Home from another app to verify, then test
+disable restores LG's dashboard. This is a targeted compatibility option, not confirmation of
+the unreported cause of #109. The reporter's device still needs to establish which Home app
+receives the key. Do not infer support for webOS 4 from this option.
+
+### Native TV helper
+
+The `tv-helper/` workspace crate ports the former `tv/*.cjs` operations. Its `luma-helper` binary
+contains no GUI initialization, SDL dependency or persistent service. Manifest-based Home staging
+copies the static splash from the installed package without reading preferences. Normal jailed launches
+retain Homebrew Channel as the privilege boundary, executing the installed helper with individually
+quoted arguments. The helper retains bounded file reads, combined stdout/stderr caps, timeouts,
+protected application IDs and completion-based uninstall replies. `luna-send` is still used for
+root-side LS2 operations; Node is no longer required by these helpers or by `tv/self-update.sh`,
+which reads its two JSON fields with POSIX tools.
+
+`home.sh` retains its explicit confirmation and filesystem lock. Enabling Home copies both that
+script and the native helper into `/var/lib/luma-home`, so recovery remains available after the
+source package is removed. When upgrading an existing integration from the interpreter helper,
+run the packaged `home.sh enable` again to replace its copied recovery/boot files. Configurations
+from the former scripts keep their method, installation and original stock manifest. Both `home`
+and `fullhome` executable targets are supported; the latter requires matching native lifecycle
+support from #142. Manifest takeover remains limited to webOS
+10/11. The optional `tv-input` subcommand registers Luma in LG's input picker, verifies the
+registration and rolls back an unlisted add. **Settings → System → Show as TV input** runs it
+on the platform worker through Homebrew Channel's root service. Registration is explicit and
+requires the packaged `supportGIP` manifest flag; firmware-specific last-input startup remains
+experimental.
+
+On webOS 5/6 the helper also installs the early cold-boot start: `enable` copies `luma-early`,
+writes its four LS2 definitions, rescans, and appends `home-filter.js` (with the selected Home
+target and the input policy written into the copy) to LG's key-filter chain, all best effort.
+The filter shows a compositor loading screen during cold boot when that QML context is available;
+it dismisses on foreground app delivery, a key press or a 90-second timeout. Packaging renders
+`tv/boot-logo.svg` to `boot-logo.png`, which the helper copies beside the installed filter.
+`startup-home on|off` and `unpin` save, pin and restore EIM's `lastinput` and `lastInputApp` for
+the selected target. The `early` and `pin` paths stay in `home.sh`, so they run before the helper
+during a cold boot. `disable` removes the early start and restores the inputs even when single
+cleanup steps fail.
+
+The former VM tests for interpreter code are replaced by filesystem and service fixtures in
+`tv-helper/src/tests.rs`. They do not call a TV, real LS2 service or network. Host helper executables
+reject TV operations; only ARM webOS builds can perform them. Use `cargo test -p luma-tv-helper`
+for focused checks. The workspace tests include the helper, and ARM builds/package verification
+require both native binaries with executable permissions. `tests/home-wrapper.test.mjs` runs
+`home.sh` itself through absolute and relative boot-hook symlinks in a temporary root, so the copied
+helper is found beside the script's target rather than the `init.d` link.
+
+On an LG 49UN71006LB running webOS 5.6.2, a manual comparison of the same Homebrew Channel icon
+request returned identical image bytes. Measured from a TV-local parent process around each
+complete child invocation (startup, file reads, JSON/hex output and exit), the old Node 8.12.0
+helper took a median 2.588 seconds over three samples; the native ARM helper took 0.0128 seconds
+over seven samples (range 0.0120–0.0208 seconds). This is about 203 times faster for that helper
+invocation, saving about 2.575 seconds. It excludes Homebrew transport and is not a measurement of
+the full launcher startup or every helper operation. No memory-usage comparison was made.
+
+Manual verification on that TV covered native package installation, Home enable/disable, the
+actual HOME button from YouTube, explicit fullhome launch and normal-tile redirect, splash
+synchronization, copied recovery files, protected uninstall rejection, and complete removal of a
+new disposable test app through status 31. The previous build, preferences and integration policy
+were restored after testing. Manifest takeover on webOS 10/11 is covered by fixtures, but was not
+tested on hardware in this run; standby and cold boot were not tested.

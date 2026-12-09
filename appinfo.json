@@ -1,0 +1,22 @@
+{
+  "id": "com.monsluma",
+  "version": "0.1.0",
+  "vendor": "MonsLuma",
+  "type": "native",
+  "main": "monsluma",
+  "title": "MonsLuma",
+  "icon": "app-icon.png",
+  "largeIcon": "app-icon-large.png",
+  "appDescription": "A remote-first native webOS launcher based on Luma, with TMDB recommendations, Anime section, and IPTV integration.",
+  "resolution": "1920x1080",
+  "appCategory": ["home"],
+  "requiredACG": ["application.launcher", "application.query", "lunabus.query"],
+  "supportGIP": true,
+  "handlesRelaunch": true,
+  "nativeLifeCycleInterfaceVersion": 2,
+  "noSplashOnLaunch": true,
+  "lockable": false,
+  "iconColor": "#25272d",
+  "splashBackground": "splash.png",
+  "bgColor": "#17191c"
+}

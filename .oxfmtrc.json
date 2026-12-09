@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "singleQuote": true,
+  "printWidth": 100,
+  "trailingComma": "all",
+  "sortPackageJson": false,
+  "overrides": [
+    { "files": ["tv/*.cjs", "tv/home-filter.js"], "options": { "trailingComma": "none" } }
+  ],
+  "ignorePatterns": [
+    "**/.changeset/**",
+    ".agents/skills/**",
+    "node_modules/**",
+    "dist/**",
+    ".build/**",
+    "target/**",
+    "pnpm-lock.yaml",
+    "assets/fonts/**",
+    "assets/licenses/**",
+    "assets/ui-icons/**"
+  ]
+}

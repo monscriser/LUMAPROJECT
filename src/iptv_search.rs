@@ -1,0 +1,673 @@
+//! Whole-library search for an Xtream IPTV account.
+//!
+//! Xtream has no standard VOD search endpoint. The provider's movie and series
+//! catalogs are fetched once per profile on this worker, indexed by title, and
+//! filtered here so large catalogs never block the SDL/render thread. Home warms
+//! the catalog at launch, so the first search answers from memory.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{sync::mpsc, thread, time::Duration};
+use url::Url;
+
+const MAX_CATALOG_ITEMS: usize = 120_000;
+/// Upper bound for one catalog reply. A full provider list can be tens of megabytes,
+/// far above the HTTP client's default body limit.
+const MAX_CATALOG_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_RESULTS: usize = 40;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IptvSearchConfig {
+    pub server_url: String,
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IptvKind {
+    Movie,
+    Series,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IptvSearchItem {
+    pub id: String,
+    pub title: String,
+    pub image: Option<String>,
+    pub kind: IptvKind,
+    /// The provider's container extension for movies, such as "mkv". The IPTV app plays
+    /// mp4 when this is missing.
+    pub extension: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct IptvSearchReply {
+    pub request_id: u64,
+    pub config: IptvSearchConfig,
+    pub query: String,
+    pub result: Result<Vec<IptvSearchItem>, String>,
+    /// Set only for an episode job: the episode resolved in the account, or why it was not.
+    pub episode: Option<Result<ResolvedEpisode, EpisodeMiss>>,
+}
+
+/// An episode the user picked on a TMDB card, named by its series title and numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EpisodeRequest {
+    pub series_title: String,
+    /// The provider's series id when it is already known, which skips the title lookup.
+    pub series_id: Option<String>,
+    pub season: u32,
+    pub episode: u32,
+    /// Resolve the episode after this one instead: the next number, or the first of the next season.
+    pub after: bool,
+}
+
+/// Most recent first; the blue-button list keeps this many titles.
+pub const MAX_RECENTS: usize = 12;
+
+/// A movie or episode Luma opened in LG-IPTV. LG-IPTV keeps its own progress in its storage,
+/// which Luma cannot read, so Luma remembers what it opened to resume it from the blue button.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IptvRecent {
+    /// The movie title, or the series title for an episode.
+    pub title: String,
+    /// The stream id for a movie, the episode id for an episode.
+    pub id: String,
+    pub extension: Option<String>,
+    pub episode: Option<RecentEpisode>,
+    /// The cover LG-IPTV showed for the title, passed back so the player can show it too.
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentEpisode {
+    pub series_id: String,
+    pub season: u32,
+    pub number: u32,
+}
+
+impl IptvRecent {
+    /// The same movie or the same episode, which replaces the older entry when it is played again.
+    pub fn is_same_title(&self, other: &Self) -> bool {
+        self.id == other.id && self.episode.is_some() == other.episode.is_some()
+    }
+
+    /// The LG-IPTV deep link that plays this title. LG-IPTV saves its progress under these ids.
+    pub fn play_params(&self) -> Value {
+        let mut params = match &self.episode {
+            None => serde_json::json!({
+                "action": "play_movie",
+                "movie_id": self.id,
+                "title": self.title,
+            }),
+            // LG-IPTV builds the player's name, cover and season line from these fields. Sending
+            // only the series title as `title` left episodes opened from Luma with no series name,
+            // no cover and no episode number.
+            Some(episode) => serde_json::json!({
+                "action": "play_episode",
+                "episode_id": self.id,
+                "series_id": episode.series_id,
+                "series_name": self.title,
+                "title": format!("Episódio {}", episode.number),
+                "season": episode.season,
+                "episode_num": episode.number,
+            }),
+        };
+        if let Some(extension) = &self.extension {
+            params["ext"] = Value::String(extension.clone());
+        }
+        if let Some(icon) = &self.icon {
+            params["icon"] = Value::String(icon.clone());
+        }
+        params
+    }
+}
+
+/// The episodes to try for a request: the named one, or with `after`, the next one and then the
+/// first episode of the following season.
+pub fn episode_candidates(season: u32, episode: u32, after: bool) -> Vec<(u32, u32)> {
+    if after {
+        vec![
+            (season, episode.saturating_add(1)),
+            (season.saturating_add(1), 1),
+        ]
+    } else {
+        vec![(season, episode)]
+    }
+}
+
+/// The provider's ids for an episode, plus what LG-IPTV needs to save its progress.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedEpisode {
+    pub series_id: String,
+    pub series_title: String,
+    pub episode_id: String,
+    pub extension: Option<String>,
+    pub season: u32,
+    pub episode: u32,
+}
+
+/// Why an episode could not be opened: the account has no such series or episode, or the
+/// provider could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EpisodeMiss {
+    NotFound,
+    Failed(String),
+}
+
+struct Job {
+    request_id: u64,
+    query: String,
+    config: IptvSearchConfig,
+    /// Load the catalog without a query. A warm-up never sends a reply.
+    warm: bool,
+    /// Resolve this episode instead of searching.
+    episode: Option<EpisodeRequest>,
+}
+
+/// A catalog entry with its title normalized once, so each search only compares strings.
+struct Indexed {
+    key: String,
+    item: IptvSearchItem,
+}
+
+pub struct IptvSearchService {
+    sender: mpsc::SyncSender<Job>,
+    receiver: mpsc::Receiver<IptvSearchReply>,
+}
+
+impl IptvSearchService {
+    pub fn new() -> Self {
+        let (sender, jobs) = mpsc::sync_channel::<Job>(2);
+        let (replies, receiver) = mpsc::sync_channel::<IptvSearchReply>(2);
+        let _ = thread::Builder::new()
+            .name("iptv-search".into())
+            .spawn(move || {
+                let agent = ureq::Agent::config_builder()
+                    .timeout_global(Some(Duration::from_secs(45)))
+                    .build()
+                    .new_agent();
+                let mut cached_config: Option<IptvSearchConfig> = None;
+                let mut catalog: Vec<Indexed> = Vec::new();
+                while let Ok(job) = jobs.recv() {
+                    if cached_config.as_ref() != Some(&job.config) {
+                        cached_config = None;
+                        catalog.clear();
+                        match load_catalog(&agent, &job.config) {
+                            Ok(items) => {
+                                catalog = items;
+                                cached_config = Some(job.config.clone());
+                            }
+                            Err(error) => {
+                                if job.warm {
+                                    continue;
+                                }
+                                let _ = replies.send(failed_reply(&job, error));
+                                continue;
+                            }
+                        }
+                    }
+                    if job.warm {
+                        continue;
+                    }
+                    let reply = match job.episode.as_ref() {
+                        Some(request) => IptvSearchReply {
+                            request_id: job.request_id,
+                            config: job.config.clone(),
+                            query: job.query.clone(),
+                            result: Ok(Vec::new()),
+                            episode: Some(resolve_episode(&agent, &job.config, &catalog, request)),
+                        },
+                        None => IptvSearchReply {
+                            request_id: job.request_id,
+                            config: job.config.clone(),
+                            query: job.query.clone(),
+                            result: Ok(search(&catalog, &job.query)),
+                            episode: None,
+                        },
+                    };
+                    if replies.send(reply).is_err() {
+                        break;
+                    }
+                }
+            });
+        Self { sender, receiver }
+    }
+
+    pub fn request(
+        &self,
+        request_id: u64,
+        query: String,
+        config: IptvSearchConfig,
+    ) -> Result<(), String> {
+        self.sender
+            .try_send(Job {
+                request_id,
+                query,
+                config,
+                warm: false,
+                episode: None,
+            })
+            .map_err(send_error)
+    }
+
+    /// Resolves a TMDB episode in the account on the worker, so LG-IPTV can open it by its id.
+    pub fn request_episode(
+        &self,
+        request_id: u64,
+        request: EpisodeRequest,
+        config: IptvSearchConfig,
+    ) -> Result<(), String> {
+        self.sender
+            .try_send(Job {
+                request_id,
+                query: String::new(),
+                config,
+                warm: false,
+                episode: Some(request),
+            })
+            .map_err(send_error)
+    }
+
+    /// Loads the catalog ahead of the first search. A full queue just skips the warm-up.
+    pub fn warm(&self, config: IptvSearchConfig) {
+        let _ = self.sender.try_send(Job {
+            request_id: 0,
+            query: String::new(),
+            config,
+            warm: true,
+            episode: None,
+        });
+    }
+
+    pub fn try_recv(&self) -> Result<IptvSearchReply, mpsc::TryRecvError> {
+        self.receiver.try_recv()
+    }
+}
+
+impl Default for IptvSearchService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn normalize_server(server: &str) -> Result<Url, String> {
+    let server = server.trim().trim_end_matches('/');
+    let server = server
+        .strip_suffix("/player_api.php")
+        .unwrap_or(server)
+        .trim_end_matches('/');
+    let url = Url::parse(&format!("{server}/player_api.php"))
+        .map_err(|_| "Invalid IPTV server URL".to_owned())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("IPTV server must be an HTTP or HTTPS URL".into());
+    }
+    Ok(url)
+}
+
+/// Only the fields search reads. Everything else in a provider's catalog is skipped while parsing.
+#[derive(Deserialize)]
+struct RawItem {
+    name: Option<Value>,
+    title: Option<Value>,
+    stream_id: Option<Value>,
+    series_id: Option<Value>,
+    stream_icon: Option<Value>,
+    cover: Option<Value>,
+    cover_big: Option<Value>,
+    container_extension: Option<Value>,
+}
+
+fn fetch_list(
+    agent: &ureq::Agent,
+    config: &IptvSearchConfig,
+    action: &str,
+) -> Result<Vec<RawItem>, String> {
+    let mut url = normalize_server(&config.server_url)?;
+    url.query_pairs_mut()
+        .append_pair("username", &config.username)
+        .append_pair("password", &config.password)
+        .append_pair("action", action);
+    let response = agent
+        .get(url.as_str())
+        .call()
+        .map_err(|error| format!("IPTV catalog request failed: {error}"))?;
+    let body = response
+        .into_body()
+        .with_config()
+        .limit(MAX_CATALOG_BYTES)
+        .read_to_vec()
+        .map_err(|error| format!("Could not read IPTV catalog: {error}"))?;
+    let values: Vec<RawItem> = serde_json::from_slice(&body)
+        .map_err(|_| "The IPTV server returned an invalid catalog response".to_owned())?;
+    if values.len() > MAX_CATALOG_ITEMS {
+        return Err("The IPTV catalog is too large for launcher search".into());
+    }
+    Ok(values)
+}
+
+fn load_catalog(agent: &ureq::Agent, config: &IptvSearchConfig) -> Result<Vec<Indexed>, String> {
+    if config.username.trim().is_empty() || config.password.is_empty() {
+        return Err("Enter the Xtream username and password in IPTV settings".into());
+    }
+    let movies = fetch_list(agent, config, "get_vod_streams")?;
+    let series = fetch_list(agent, config, "get_series")?;
+    let mut entries = Vec::with_capacity(movies.len().saturating_add(series.len()));
+    entries.extend(
+        movies
+            .iter()
+            .filter_map(|raw| indexed(raw, IptvKind::Movie)),
+    );
+    entries.extend(
+        series
+            .iter()
+            .filter_map(|raw| indexed(raw, IptvKind::Series)),
+    );
+    if entries.is_empty() {
+        return Err("No movies or series were returned by the IPTV account".into());
+    }
+    Ok(entries)
+}
+
+fn indexed(raw: &RawItem, kind: IptvKind) -> Option<Indexed> {
+    let item = item(raw, kind)?;
+    let key = normalize(&item.title);
+    Some(Indexed { key, item })
+}
+
+fn scalar_text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| value.as_i64().map(|id| id.to_string()))
+}
+
+fn item(raw: &RawItem, kind: IptvKind) -> Option<IptvSearchItem> {
+    let (id, images) = match kind {
+        IptvKind::Movie => (
+            raw.stream_id.as_ref(),
+            [
+                raw.stream_icon.as_ref(),
+                raw.cover.as_ref(),
+                raw.cover_big.as_ref(),
+            ],
+        ),
+        IptvKind::Series => (
+            raw.series_id.as_ref(),
+            [
+                raw.cover.as_ref(),
+                raw.cover_big.as_ref(),
+                raw.stream_icon.as_ref(),
+            ],
+        ),
+    };
+    let id = id.and_then(scalar_text)?;
+    let title = raw
+        .name
+        .as_ref()
+        .or(raw.title.as_ref())
+        .and_then(Value::as_str)?
+        .trim();
+    if id.is_empty() || title.is_empty() || title.len() > 512 || is_subtitled(title) {
+        return None;
+    }
+    let image = images
+        .iter()
+        .find_map(|value| value.and_then(Value::as_str))
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .map(str::to_owned);
+    let extension = match kind {
+        IptvKind::Movie => container_extension(raw.container_extension.as_ref()),
+        IptvKind::Series => None,
+    };
+    Some(IptvSearchItem {
+        id,
+        title: title.to_owned(),
+        image,
+        kind,
+        extension,
+    })
+}
+
+/// Subtitled ("legendado") entries carry an [L] or (L) tag, or the word in their title. The user
+/// does not want them in search or on the TMDB banners, so they never enter the catalog index.
+fn is_subtitled(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    ["[l]", "(l)", "[leg]", "(leg)", "legendad"]
+        .iter()
+        .any(|tag| lower.contains(tag))
+}
+
+fn send_error(error: mpsc::TrySendError<Job>) -> String {
+    match error {
+        mpsc::TrySendError::Full(_) => "IPTV search queue is full".to_owned(),
+        mpsc::TrySendError::Disconnected(_) => "IPTV search worker stopped".to_owned(),
+    }
+}
+
+/// The reply for a job whose catalog could not be loaded.
+fn failed_reply(job: &Job, error: String) -> IptvSearchReply {
+    let (result, episode) = if job.episode.is_some() {
+        (Ok(Vec::new()), Some(Err(EpisodeMiss::Failed(error))))
+    } else {
+        (Err(error), None)
+    };
+    IptvSearchReply {
+        request_id: job.request_id,
+        config: job.config.clone(),
+        query: job.query.clone(),
+        result,
+        episode,
+    }
+}
+
+/// Titles whose normalized name contains the query, in catalog order.
+fn search(catalog: &[Indexed], query: &str) -> Vec<IptvSearchItem> {
+    let needle = normalize(query);
+    if needle.chars().count() < 2 {
+        return Vec::new();
+    }
+    catalog
+        .iter()
+        .filter(|entry| entry.key.contains(&needle))
+        .take(MAX_RESULTS)
+        .map(|entry| entry.item.clone())
+        .collect()
+}
+
+/// Finds the episode a request names: its series by id or by title, then the episode id from
+/// the provider's series info. An exact title wins over a partial one.
+fn resolve_episode(
+    agent: &ureq::Agent,
+    config: &IptvSearchConfig,
+    catalog: &[Indexed],
+    request: &EpisodeRequest,
+) -> Result<ResolvedEpisode, EpisodeMiss> {
+    let (series_id, series_title) = match &request.series_id {
+        Some(id) => (id.clone(), request.series_title.clone()),
+        None => {
+            let needle = normalize(&request.series_title);
+            if needle.is_empty() {
+                return Err(EpisodeMiss::NotFound);
+            }
+            let series_entries = || {
+                catalog
+                    .iter()
+                    .filter(|entry| entry.item.kind == IptvKind::Series)
+            };
+            let series = series_entries()
+                .find(|entry| entry.key == needle)
+                .or_else(|| series_entries().find(|entry| entry.key.contains(&needle)))
+                .ok_or(EpisodeMiss::NotFound)?;
+            (series.item.id.clone(), series.item.title.clone())
+        }
+    };
+    let info = fetch_series_info(agent, config, &series_id).map_err(EpisodeMiss::Failed)?;
+    for (season, number) in episode_candidates(request.season, request.episode, request.after) {
+        if let Some((episode_id, extension)) = find_episode(&info, season, number) {
+            return Ok(ResolvedEpisode {
+                series_id,
+                series_title,
+                episode_id,
+                extension,
+                season,
+                episode: number,
+            });
+        }
+    }
+    Err(EpisodeMiss::NotFound)
+}
+
+fn fetch_series_info(
+    agent: &ureq::Agent,
+    config: &IptvSearchConfig,
+    series_id: &str,
+) -> Result<Value, String> {
+    let mut url = normalize_server(&config.server_url)?;
+    url.query_pairs_mut()
+        .append_pair("username", &config.username)
+        .append_pair("password", &config.password)
+        .append_pair("action", "get_series_info")
+        .append_pair("series_id", series_id);
+    let response = agent
+        .get(url.as_str())
+        .call()
+        .map_err(|error| format!("IPTV series request failed: {error}"))?;
+    let body = response
+        .into_body()
+        .with_config()
+        .limit(MAX_CATALOG_BYTES)
+        .read_to_vec()
+        .map_err(|error| format!("Could not read the IPTV series: {error}"))?;
+    serde_json::from_slice(&body)
+        .map_err(|_| "The IPTV server returned an invalid series response".to_owned())
+}
+
+/// The episode id and container extension of one episode in a provider's series info.
+fn find_episode(info: &Value, season: u32, episode: u32) -> Option<(String, Option<String>)> {
+    let list = info.get("episodes")?.get(season.to_string())?.as_array()?;
+    let found = list
+        .iter()
+        .find(|item| item.get("episode_num").and_then(number) == Some(episode))?;
+    let id = found.get("id").and_then(scalar_text)?;
+    Some((id, container_extension(found.get("container_extension"))))
+}
+
+/// A provider's number, which Xtream sends as either a JSON number or a string.
+fn number(value: &Value) -> Option<u32> {
+    let number = value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse::<u64>().ok())?;
+    u32::try_from(number).ok()
+}
+
+/// A container extension, lowercase and without its leading dot.
+fn container_extension(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(|ext| ext.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|ext| {
+            !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+}
+
+/// The comparison key for titles: lowercase, with Latin accents removed, so "Pokémon" from TMDB
+/// finds "Pokemon" as the provider lists it.
+pub(crate) fn normalize(value: &str) -> String {
+    value
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(fold_accent)
+        .collect()
+}
+
+/// The key that matches a series title from LG-IPTV with a TMDB title: accents folded, and any
+/// year or bracket tag removed, so "Black Clover (2017)" matches "Black Clover".
+pub(crate) fn series_match_key(value: &str) -> String {
+    let folded = normalize(value);
+    folded
+        .split(['(', '['])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned()
+}
+
+fn fold_accent(c: char) -> char {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'ç' => 'c',
+        'è' | 'é' | 'ê' | 'ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'ý' | 'ÿ' => 'y',
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_match_without_accents_or_case() {
+        assert_eq!(normalize("Pokémon"), normalize("POKEMON"));
+        assert_eq!(normalize(" Coração "), "coracao");
+    }
+
+    #[test]
+    fn next_episode_tries_the_following_number_then_the_next_season() {
+        assert_eq!(episode_candidates(2, 5, false), vec![(2, 5)]);
+        assert_eq!(episode_candidates(2, 5, true), vec![(2, 6), (3, 1)]);
+    }
+
+    #[test]
+    fn an_episode_resolves_to_its_id_and_container_extension() {
+        let info: Value = serde_json::from_str(
+            r#"{"episodes":{"2":[{"id":"501","episode_num":1,"container_extension":"mkv"},{"id":502,"episode_num":"2","container_extension":".MP4"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            find_episode(&info, 2, 2),
+            Some(("502".into(), Some("mp4".into())))
+        );
+        assert_eq!(find_episode(&info, 2, 3), None);
+        assert_eq!(find_episode(&info, 1, 1), None);
+    }
+
+    #[test]
+    fn movies_keep_their_container_extension_and_series_do_not() {
+        let movies: Vec<RawItem> = serde_json::from_str(
+            r#"[{"stream_id": 12, "name": "Filme A", "container_extension": ".MKV", "stream_icon": "https://img.example/a.jpg"}]"#,
+        )
+        .unwrap();
+        let movie = item(&movies[0], IptvKind::Movie).unwrap();
+        assert_eq!(movie.id, "12");
+        assert_eq!(movie.extension.as_deref(), Some("mkv"));
+        assert_eq!(movie.image.as_deref(), Some("https://img.example/a.jpg"));
+
+        let series: Vec<RawItem> = serde_json::from_str(
+            r#"[{"series_id": "7", "title": "Série B", "container_extension": "mp4"}]"#,
+        )
+        .unwrap();
+        let show = item(&series[0], IptvKind::Series).unwrap();
+        assert_eq!(show.id, "7");
+        assert_eq!(show.extension, None);
+    }
+
+    #[test]
+    fn entries_without_an_id_or_title_are_skipped() {
+        let raw: Vec<RawItem> = serde_json::from_str(
+            r#"[{"stream_id": 1}, {"stream_id": 2, "name": ""}, {"name": "Sem id"}]"#,
+        )
+        .unwrap();
+        assert!(
+            raw.iter()
+                .all(|entry| item(entry, IptvKind::Movie).is_none())
+        );
+    }
+}
