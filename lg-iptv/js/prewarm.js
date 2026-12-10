@@ -59,6 +59,7 @@
        yesterday's caches are still holding, so the refresh below has room. */
     setTimeout(function () {
         try { Store.sweep(); } catch (e) {}
+        try { if (window.MonsServerSync) MonsServerSync.syncNow(false); } catch (e2) {}
         run();
     }, 4000);
 }());

@@ -437,13 +437,30 @@
         /* Through Store so a full storage quota makes room by dropping a cache
            instead of silently losing the resume point. */
         Store.set('vod_progress', all);
+        if (window.MonsServerSync) {
+            var nextEp = (window.Episodes && typeof Episodes.nextInfo === 'function') ? Episodes.nextInfo() : null;
+            MonsServerSync.recordProgress(meta, pos, dur, !!finished, !!finished, nextEp);
+        }
     }
     video.addEventListener('timeupdate', function () {
         var now = Date.now();
         if (now - _lastSave > 5000) { _lastSave = now; saveProgress(false); }
     });
+    video.addEventListener('pause', function () {
+        saveProgress(false);
+        if (window.MonsServerSync && meta && isFinite(video.duration) && video.duration > 0) {
+            var nextEp = (window.Episodes && typeof Episodes.nextInfo === 'function') ? Episodes.nextInfo() : null;
+            MonsServerSync.recordProgress(meta, video.currentTime, video.duration, false, true, nextEp);
+        }
+    });
     video.addEventListener('ended', function () { saveProgress(true); });
-    window.addEventListener('pagehide', function () { saveProgress(false); });
+    window.addEventListener('pagehide', function () {
+        saveProgress(false);
+        if (window.MonsServerSync && meta && isFinite(video.duration) && video.duration > 0) {
+            var nextEp = (window.Episodes && typeof Episodes.nextInfo === 'function') ? Episodes.nextInfo() : null;
+            MonsServerSync.recordProgress(meta, video.currentTime, video.duration, false, true, nextEp);
+        }
+    });
 
     /* ── OSD show / auto-hide ────────────────────────────────────────────── */
     var osdTimer = null;

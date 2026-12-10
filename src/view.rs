@@ -65,7 +65,7 @@ impl Assets {
         self.root.join(path).to_string_lossy().into_owned()
     }
 
-    fn background(&self, state: &State, id: &str) -> String {
+    pub fn background(&self, state: &State, id: &str) -> String {
         if let Some(item) = state.wallpapers.iter().find(|item| item.id == id) {
             return if !state.preferences.wallpaper_gradient {
                 item.unshaded_image()
@@ -858,8 +858,13 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         clock,
     );
     out.glass(rect, 32.);
+    let clock_fg = if state.home_clock_dark {
+        c(0x11151c, 0.95)
+    } else {
+        WHITE
+    };
     if state.focus == target {
-        out.border(rect.inset(-4.), 36., 2., WHITE);
+        out.border(rect.inset(-4.), 36., 2., clock_fg);
     }
     out.text(
         label,
@@ -870,7 +875,7 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
             28.8,
         ),
         text(24., 550, -0.02),
-        WHITE,
+        clock_fg,
         true,
     );
     // The clock is the last header control.
@@ -897,36 +902,58 @@ fn dock_status_pills(out: &mut Scene, state: &State, assets: &Assets) {
     let style = text(20.8, 550, -0.02);
     // The glass ends 24 px below the tiles and the pills sit 8 px under that edge. The pair is
     // centred on the screen, not on the dock, so it lines up with the middle of the TV.
+    let timer_active = state.screen_off_remaining().is_some();
+    let cancel_label = "×".to_owned();
     let top = state.dock_y() + FACE_HEIGHT + 24. + 8.;
     let timer_width = assets.width(&timer_label, style).ceil() + 56.;
     let energy_width = assets.width(&energy_label, style).ceil() + 56.;
-    let start = 960. - (energy_width + 12. + timer_width) / 2.;
+    let cancel_width = if timer_active { 40. } else { 0. };
+    let total_width = if timer_active {
+        energy_width + 12. + timer_width + 8. + cancel_width
+    } else {
+        energy_width + 12. + timer_width
+    };
+    let start = 960. - total_width / 2.;
     let energy_rect = Rect::new(start, top, energy_width, 36.);
     let timer_rect = Rect::new(start + energy_width + 12., top, timer_width, 36.);
-    for (target, rect, label) in [
+    let mut pills = vec![
         (
             Target::Setting(crate::state::ENERGY_SAVING_SETTING),
             energy_rect,
             energy_label,
+            false,
         ),
         (
             Target::Setting(crate::state::SCREEN_OFF_SETTING),
             timer_rect,
             timer_label,
+            false,
         ),
-    ] {
+    ];
+    if timer_active {
+        let cancel_rect = Rect::new(timer_rect.x + timer_rect.w + 8., top, cancel_width, 36.);
+        pills.push((
+            Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING),
+            cancel_rect,
+            cancel_label,
+            true,
+        ));
+    }
+    for (target, rect, label, compact) in pills {
         let focused = state.focus == target;
         out.pill(rect, focused, false);
         let foreground = if focused { c(0x242424, 1.) } else { WHITE };
+        let pad = if compact { 4. } else { 28. };
+        let label_style = if compact { text(24., 650, 0.) } else { style };
         out.text(
             label,
             Rect::new(
-                rect.x + 28.,
+                rect.x + pad,
                 rect.y + (rect.h - 28.8) / 2.,
-                rect.w - 56.,
+                rect.w - pad * 2.,
                 28.8,
             ),
-            style,
+            label_style,
             foreground,
             true,
         );
@@ -1600,6 +1627,12 @@ fn home_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDate
             0.
         };
         let top = cell.y + (cell.h - date_band - height) / 2.;
+        // Adaptive foreground ink based on active wallpaper luminance in the greeting region (no box!).
+        let (date_color, greeting_color) = if state.home_text_dark {
+            (c(0x11151c, 0.88), c(0x11151c, 0.96))
+        } else {
+            (c(0xf5f5f5, 0.78), WHITE)
+        };
         if state.preferences.show_date {
             let date = state.preferences.date_format.format(language, now);
             let (date, date_style) = assets.fit_line(&date, text(18.4, 600, 0.12), cell.w, 14.);
@@ -1607,7 +1640,7 @@ fn home_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDate
                 date,
                 Rect::new(cell.x, top, cell.w, 24.),
                 date_style,
-                c(0xf5f5f5, 0.72),
+                date_color,
                 false,
             );
         }
@@ -1615,7 +1648,7 @@ fn home_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDate
             label,
             Rect::new(cell.x, top + date_band, cell.w, height),
             style,
-            WHITE,
+            greeting_color,
             false,
         );
     }
@@ -1630,6 +1663,25 @@ fn home_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDate
     out.fade(start, 1. - state.drawer_progress(), 1.);
 }
 
+fn text_shadowed(
+    out: &mut Scene,
+    label: &str,
+    rect: Rect,
+    style: TextStyle,
+    color: [f32; 4],
+    ellipsis: bool,
+) {
+    // Soft dark drop shadow keeps light text legible even over bright/white wallpapers.
+    out.text(
+        label,
+        Rect::new(rect.x + 1.5, rect.y + 2.0, rect.w, rect.h),
+        style,
+        c(0x000000, 0.72 * color[3]),
+        ellipsis,
+    );
+    out.text(label, rect, style, color, ellipsis);
+}
+
 fn novidades_panel(out: &mut Scene, state: &State, assets: &Assets, cell: Rect) {
     let pt = state.preferences.language == crate::i18n::Language::Pt;
     let cats = state.novidades_categories();
@@ -1638,7 +1690,8 @@ fn novidades_panel(out: &mut Scene, state: &State, assets: &Assets, cell: Rect) 
     } else {
         "Weekly Releases"
     };
-    out.text(
+    text_shadowed(
+        out,
         title,
         Rect::new(cell.x + 12., cell.y + 4., 260., 26.),
         text(20., 650, 0.),
@@ -1647,11 +1700,12 @@ fn novidades_panel(out: &mut Scene, state: &State, assets: &Assets, cell: Rect) 
     );
     if let Some(ts) = state.novidades_last_updated_secs {
         let updated = crate::streaming_novidades::format_last_updated(ts, -3 * 3600, pt);
-        out.text(
-            updated,
+        text_shadowed(
+            out,
+            &updated,
             Rect::new(cell.x + 250., cell.y + 8., 320., 20.),
             text(13., 500, 0.),
-            c(0xf5f5f5, 0.72),
+            c(0xffffff, 0.88),
             false,
         );
     }
@@ -1806,7 +1860,8 @@ fn tmdb_widget(out: &mut Scene, state: &State, assets: &Assets, widget: HomeWidg
         crate::tmdb::TmdbSection::TrendingAnime => "tmdbTrendingAnime",
         crate::tmdb::TmdbSection::TrendingDoramas => "tmdbTrendingDoramas",
     };
-    out.text(
+    text_shadowed(
+        out,
         language.t(title_key),
         Rect::new(cell.x + 12., cell.y + 8., cell.w - 24., 30.),
         text(21., 650, 0.),
@@ -2148,11 +2203,21 @@ fn small_weather(out: &mut Scene, state: &State, assets: &Assets, cell: Rect, wi
         }
         (label, style)
     };
+    let weather_primary = if state.home_weather_dark {
+        c(0x11151c, 0.96)
+    } else {
+        WHITE
+    };
+    let weather_secondary = if state.home_weather_dark {
+        c(0x11151c, 0.86)
+    } else {
+        c(0xf5f5f5, 0.78)
+    };
     out.text(
         label,
         Rect::new(cell.x + inset, cell.y, cell.w - inset, 58.),
         style,
-        WHITE,
+        weather_primary,
         false,
     );
     let detail = if let Some(reading) = reading {
@@ -2177,7 +2242,7 @@ fn small_weather(out: &mut Scene, state: &State, assets: &Assets, cell: Rect, wi
         detail,
         Rect::new(cell.x, cell.y + 66., cell.w, 26.),
         style,
-        c(0xf5f5f5, 0.78),
+        weather_secondary,
         false,
     );
     if weather.failed && reading.is_some() {
@@ -2256,6 +2321,7 @@ fn weather_summary_layout_for(
     } else {
         place.and_then(|place| weather.reading(place))
     };
+    let weather_ink = !preview && state.home_weather_dark;
     let mut parts = Vec::new();
     let mut add = |label: String, style: TextStyle, x: f32, y: f32, width: f32, opacity: f32| {
         let (label, style) = assets.fit_line(&label, style, width, 24.);
@@ -2265,7 +2331,12 @@ fn weather_summary_layout_for(
             assets.width(&label, style) + 2.,
             style.size * style.line_height,
         );
-        parts.push((label, style, c(0xf5f5f5, opacity), rect));
+        let color = if weather_ink {
+            c(0x11151c, (opacity + 0.12).min(0.98))
+        } else {
+            c(0xf5f5f5, opacity)
+        };
+        parts.push((label, style, color, rect));
     };
     let mut icon = "partly-cloudy".to_owned();
     if let Some(place) = place {
@@ -3249,6 +3320,110 @@ fn location_settings(out: &mut Scene, state: &State, assets: &Assets) {
     }
 }
 
+fn monsserver_sync_view(out: &mut Scene, state: &State, assets: &Assets) {
+    let s = state.scroll;
+    let status = state.monsserver.status_label();
+    let pending = state.monsserver.pending_count();
+    let dev_count = state.monsserver.linked_devices.len();
+    let enabled_text = if state.monsserver.persisted.enabled {
+        "Ativado"
+    } else {
+        "Desativado"
+    };
+    let pair_val = state
+        .monsserver
+        .last_pairing_code
+        .clone()
+        .unwrap_or_else(|| "Gerar código".to_string());
+    let pending_val = format!("{pending} pendentes");
+    let devices_val = format!("{dev_count} vinculados");
+
+    let summary_rect = Rect::new(640., 164.8 - s, 1120., 116.);
+    settings_surface(out, summary_rect, 20.);
+    let header_line = format!("MonsServer · {status} · {pending} pendentes");
+    out.text(
+        header_line,
+        Rect::new(664., 184. - s, 1072., 34.),
+        text(24., 550, -0.02).leading(1.3),
+        WHITE,
+        true,
+    );
+    let sub_line = if let Some(ref diag) = state.monsserver.last_diagnostics {
+        diag.clone()
+    } else if !state.monsserver.persisted.server_url.is_empty() {
+        format!(
+            "Servidor: {} · Revisão #{}",
+            state.monsserver.persisted.server_url, state.monsserver.persisted.last_revision
+        )
+    } else {
+        "Sincronização gratuita via Cloudflare Workers + D1 (R$ 0,00)".to_string()
+    };
+    out.text(
+        sub_line,
+        Rect::new(664., 228. - s, 1072., 32.),
+        text(20., 450, -0.02).leading(1.3),
+        c(0xeeeeee, 0.73),
+        true,
+    );
+
+    let items: [(Target, &str, &str, Option<&str>); 6] = [
+        (
+            Target::MonsServerToggle,
+            "Ativar sincronização",
+            "refresh",
+            Some(enabled_text),
+        ),
+        (
+            Target::MonsServerPairCode,
+            "Parear dispositivo (código temporário)",
+            "key",
+            Some(pair_val.as_str()),
+        ),
+        (
+            Target::MonsServerSyncNow,
+            "Sincronizar agora",
+            "refresh",
+            Some(pending_val.as_str()),
+        ),
+        (
+            Target::MonsServerDevices,
+            "Dispositivos vinculados",
+            "tv",
+            Some(devices_val.as_str()),
+        ),
+        (
+            Target::MonsServerDiagnostics,
+            "Diagnóstico de conexão",
+            "search",
+            None,
+        ),
+        (
+            Target::MonsServerUnlink,
+            "Desvincular este dispositivo",
+            "power",
+            None,
+        ),
+    ];
+
+    for (idx, (target, label, icon, value)) in items.into_iter().enumerate() {
+        row(
+            out,
+            state,
+            assets,
+            Row {
+                target,
+                rect: Rect::new(640., 304. + idx as f32 * 92. - s, 1120., 76.),
+                icon: Some(icon),
+                title: label,
+                description: None,
+                value,
+                chevron: false,
+                selected: false,
+            },
+        );
+    }
+}
+
 fn online_wallpapers_view(out: &mut Scene, state: &State, assets: &Assets) {
     let pt = state.preferences.language == crate::i18n::Language::Pt;
     let x0 = 640.;
@@ -3674,6 +3849,7 @@ fn settings_sidebar(out: &mut Scene, state: &State, assets: &Assets) {
                 Some(Subpage::TextRendering) => language.t("textRendering"),
                 Some(Subpage::Attributions) => language.t("attributions"),
                 Some(Subpage::OnlineWallpapers) => "Wallpapers",
+                Some(Subpage::MonsServerSync) => "Sincronização",
                 _ => "",
             };
             let mut path = vec![label];
@@ -3761,6 +3937,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                 | Subpage::Clock
                 | Subpage::AppDrawer
                 | Subpage::IptvSearchSettings
+                | Subpage::MonsServerSync
                 | Subpage::WidgetPosition(_)
         ) {
             match subpage {
@@ -3771,6 +3948,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                 Subpage::WeatherIcons => weather_icon_settings(out, state, assets),
                 Subpage::Attributions => attributions(out, state, assets),
                 Subpage::OnlineWallpapers => online_wallpapers_view(out, state, assets),
+                Subpage::MonsServerSync => monsserver_sync_view(out, state, assets),
                 Subpage::Shortcuts => shortcut_settings(out, state, assets),
                 Subpage::Greeting => greeting_settings(out, state, assets),
                 Subpage::Clock => clock_settings(out, state, assets),
@@ -3934,6 +4112,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
             | Subpage::Clock
             | Subpage::AppDrawer
             | Subpage::IptvSearchSettings
+            | Subpage::MonsServerSync
             | Subpage::Market(_) => {
                 unreachable!()
             }
@@ -4347,7 +4526,8 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                     chevron: false,
                 },
             );
-            for (position, (index, title, icon, value, chevron)) in [
+            let screen_off_val = state.screen_off_value();
+            let mut system_rows = vec![
                 (
                     7,
                     language.t("textRendering"),
@@ -4396,9 +4576,24 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                     SCREEN_OFF_SETTING,
                     language.t("screenOffTimer"),
                     "clock",
-                    state.screen_off_value().as_deref(),
+                    screen_off_val.as_deref(),
                     false,
                 ),
+            ];
+            if state.screen_off_remaining().is_some() {
+                system_rows.push((
+                    crate::state::SCREEN_OFF_CANCEL_SETTING,
+                    if language == Language::Pt {
+                        "Desligar soneca"
+                    } else {
+                        "Turn off sleep timer"
+                    },
+                    "power",
+                    None,
+                    false,
+                ));
+            }
+            system_rows.extend([
                 (
                     21,
                     language.t("iptvProfile"),
@@ -4410,11 +4605,26 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                     }),
                     true,
                 ),
+                (
+                    23,
+                    "Sincronização · MonsServer",
+                    "refresh",
+                    Some(if state.monsserver.is_paired() {
+                        if state.monsserver.persisted.enabled {
+                            "Ativado"
+                        } else {
+                            "Desativado"
+                        }
+                    } else {
+                        "Não pareado"
+                    }),
+                    true,
+                ),
                 (5, language.t("quitApp"), "power", None, false),
                 (16, language.t("attributions"), "copyright", None, false),
-            ]
-            .into_iter()
-            .enumerate()
+            ]);
+            for (position, (index, title, icon, value, chevron)) in
+                system_rows.into_iter().enumerate()
             {
                 row(
                     out,
@@ -4841,14 +5051,14 @@ fn tmdb_movie_view(out: &mut Scene, state: &State) {
     out.control(Target::TmdbMoviePlay, play, false);
 }
 
-/// The favourites overlay: a row of posters each for Anime, Movies and Series, in the order starred.
+/// The favourites overlay: a row of posters each for Anime, Doramas, Series and Movies, in the order starred.
 fn tmdb_favorites_view(out: &mut Scene, state: &State, _assets: &Assets) {
-    const POSTER_W: f32 = 107.;
-    const POSTER_H: f32 = 160.;
-    const GAP: f32 = 18.;
-    const ROW_PITCH: f32 = 236.;
-    const ROW_TOP: f32 = 228.;
-    const VISIBLE: usize = 10;
+    const POSTER_W: f32 = 92.;
+    const POSTER_H: f32 = 132.;
+    const GAP: f32 = 16.;
+    const ROW_PITCH: f32 = 184.;
+    const ROW_TOP: f32 = 216.;
+    const VISIBLE: usize = 12;
 
     let language = state.preferences.language;
     out.controls.clear();
@@ -4859,8 +5069,8 @@ fn tmdb_favorites_view(out: &mut Scene, state: &State, _assets: &Assets) {
     out.border(panel, 24., 1., c(0xffffff, 0.12));
     out.text(
         language.t("tmdbFavoritesTitle"),
-        Rect::new(270., 164., 1200., 46.),
-        text(32., 600, -0.03),
+        Rect::new(270., 158., 1200., 44.),
+        text(30., 600, -0.03),
         WHITE,
         false,
     );
@@ -4871,14 +5081,15 @@ fn tmdb_favorites_view(out: &mut Scene, state: &State, _assets: &Assets) {
     for (row, kind) in crate::state::FAVORITE_KINDS.iter().enumerate() {
         let y = ROW_TOP + row as f32 * ROW_PITCH;
         let label = match kind {
-            crate::state::TmdbCardMediaType::Anime => "tabAnime",
-            crate::state::TmdbCardMediaType::Movie => "tabMovies",
-            crate::state::TmdbCardMediaType::Series => "tabSeries",
+            crate::state::TmdbCardMediaType::Anime => language.t("tabAnime"),
+            crate::state::TmdbCardMediaType::Dorama => "Doramas",
+            crate::state::TmdbCardMediaType::Movie => language.t("tabMovies"),
+            crate::state::TmdbCardMediaType::Series => language.t("tabSeries"),
         };
         out.text(
-            language.t(label),
-            Rect::new(270., y, 1000., 30.),
-            text(24., 600, -0.02),
+            label,
+            Rect::new(270., y, 1000., 26.),
+            text(21., 600, -0.02),
             WHITE,
             false,
         );

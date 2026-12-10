@@ -157,6 +157,10 @@ pub enum TmdbRequest {
         season: u32,
         respond: mpsc::Sender<Result<Vec<TmdbEpisode>, String>>,
     },
+    ClassifyTv {
+        tv_id: u32,
+        respond: mpsc::Sender<Result<TvKind, String>>,
+    },
     Shutdown,
 }
 
@@ -274,6 +278,10 @@ impl TmdbClient {
                 } => {
                     let result =
                         Self::do_get_episodes(&agent, &config, &episode_cache, tv_id, season);
+                    let _ = respond.send(result);
+                }
+                TmdbRequest::ClassifyTv { tv_id, respond } => {
+                    let result = Self::do_classify_tv(&agent, &config, tv_id);
                     let _ = respond.send(result);
                 }
             }
@@ -720,6 +728,16 @@ impl TmdbClient {
         Ok(seasons)
     }
 
+    fn do_classify_tv(
+        agent: &Agent,
+        config: &Arc<Mutex<TmdbConfig>>,
+        tv_id: u32,
+    ) -> Result<TvKind, String> {
+        let url = format!("{}/tv/{}", TMDB_BASE_URL, tv_id);
+        let response: serde_json::Value = Self::do_request(agent, config, &url)?;
+        Ok(classify_tv_json(&response))
+    }
+
     fn do_get_episodes(
         agent: &Agent,
         config: &Arc<Mutex<TmdbConfig>>,
@@ -838,6 +856,14 @@ impl TmdbClient {
         let (tx, rx) = mpsc::channel();
         self.sender
             .send(TmdbRequest::GetSeasons { tv_id, respond: tx })
+            .map_err(|_| "Worker thread dead")?;
+        rx.recv().map_err(|_| "Worker thread dead")?
+    }
+
+    pub fn classify_tv(&self, tv_id: u32) -> Result<TvKind, String> {
+        let (tx, rx) = mpsc::channel();
+        self.sender
+            .send(TmdbRequest::ClassifyTv { tv_id, respond: tx })
             .map_err(|_| "Worker thread dead")?;
         rx.recv().map_err(|_| "Worker thread dead")?
     }
@@ -971,6 +997,64 @@ mod anime_tests {
             .collect();
         assert_eq!(kept, vec![2, 3, 4]);
     }
+
+    #[test]
+    fn classify_tv_json_detects_anime_dorama_and_series() {
+        let one_piece = serde_json::json!({
+            "id": 37854,
+            "genres": [{"id": 10759, "name": "Action"}, {"id": 35, "name": "Comedy"}, {"id": 16, "name": "Animation"}],
+            "origin_country": ["JP"],
+            "original_language": "ja"
+        });
+        assert_eq!(classify_tv_json(&one_piece), TvKind::Anime);
+
+        let kdrama = serde_json::json!({
+            "id": 99999,
+            "genres": [{"id": 18, "name": "Drama"}],
+            "origin_country": ["KR"],
+            "original_language": "ko"
+        });
+        assert_eq!(classify_tv_json(&kdrama), TvKind::Dorama);
+
+        let us_animation = serde_json::json!({
+            "id": 12345,
+            "genres": [{"id": 16, "name": "Animation"}],
+            "origin_country": ["US"],
+            "original_language": "en"
+        });
+        assert_eq!(classify_tv_json(&us_animation), TvKind::Series);
+    }
+}
+
+/// Classification of a TMDB TV show into Anime, Dorama, or regular Series.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TvKind {
+    Series,
+    Anime,
+    Dorama,
+}
+
+/// Classifies a TMDB `/tv/{id}` JSON payload as Anime (Japanese animation), Dorama (Korean live-action drama), or Series.
+pub fn classify_tv_json(response: &serde_json::Value) -> TvKind {
+    let is_animation = response["genres"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|g| g["id"].as_u64() == Some(16)))
+        || response["genre_ids"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|id| id.as_u64() == Some(16)));
+    let countries = response["origin_country"].as_array();
+    let orig_lang = response["original_language"].as_str().unwrap_or("");
+    let is_jp = orig_lang.eq_ignore_ascii_case("ja")
+        || countries.is_some_and(|arr| arr.iter().any(|c| c.as_str() == Some("JP")));
+    if is_animation && is_jp {
+        return TvKind::Anime;
+    }
+    let is_kr = orig_lang.eq_ignore_ascii_case("ko")
+        || countries.is_some_and(|arr| arr.iter().any(|c| c.as_str() == Some("KR")));
+    if is_kr && !is_animation {
+        return TvKind::Dorama;
+    }
+    TvKind::Series
 }
 
 /// Anime is Japanese animation. The Series rails leave it out so the Anime tab is the only place it
@@ -990,6 +1074,7 @@ pub enum TmdbItems {
     Series(TmdbResponse<TmdbTvShow>),
     Seasons(Vec<TmdbSeason>),
     Episodes(Vec<TmdbEpisode>),
+    TvKind(u32, TvKind),
 }
 
 #[derive(Debug)]
@@ -1017,6 +1102,11 @@ enum TmdbJob {
         request_id: u64,
         tv_id: u32,
         season: u32,
+    },
+    ClassifyTv {
+        request_id: u64,
+        tv_id: u32,
+        config: TmdbConfig,
     },
 }
 
@@ -1085,6 +1175,17 @@ impl TmdbService {
                                 client.get_episodes(tv_id, season).map(TmdbItems::Episodes);
                             (request_id, TmdbSection::TrendingMovies, 0, config, result)
                         }
+                        TmdbJob::ClassifyTv {
+                            request_id,
+                            tv_id,
+                            config,
+                        } => {
+                            client.set_config(config.clone());
+                            let result = client
+                                .classify_tv(tv_id)
+                                .map(|kind| TmdbItems::TvKind(tv_id, kind));
+                            (request_id, TmdbSection::TrendingMovies, 0, config, result)
+                        }
                     };
                     if replies
                         .send(TmdbReply {
@@ -1138,6 +1239,24 @@ impl TmdbService {
                 request_id,
                 tv_id,
                 season,
+            })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => "TMDB request queue is full".to_string(),
+                mpsc::TrySendError::Disconnected(_) => "TMDB worker stopped".to_string(),
+            })
+    }
+
+    pub fn request_classify_tv(
+        &self,
+        request_id: u64,
+        tv_id: u32,
+        config: TmdbConfig,
+    ) -> Result<(), String> {
+        self.sender
+            .try_send(TmdbJob::ClassifyTv {
+                request_id,
+                tv_id,
+                config,
             })
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => "TMDB request queue is full".to_string(),

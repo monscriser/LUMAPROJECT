@@ -1,99 +1,53 @@
-# LUMAPROJECT (MonsLuma + LG-IPTV)
+# LUMAPROJECT — MonsLuma + LG-IPTV (webOS 5 & webOS 25)
 
-Customização completa de tela inicial (**Home**) e player **IPTV** para TVs **LG webOS** (testado em **webOS 5** e **webOS 25**), construída em cima dos projetos open-source **Luma** e **LG-IPTV**, com abas **Animes · Doramas · Séries · Filmes · Novidades da Semana**, cruzamento inteligente com seu catálogo IPTV, sistema de **Wallpapers Estáticos Online**, Favoritos, Recentes no botão azul, otimização de boot e pulo automático/manual de aberturas via múltiplas APIs públicas.
+Launcher nativo em Rust/SDL2 para Smart TVs LG webOS (fork de [ecklf/lg-luma](https://github.com/ecklf/lg-luma)) integrado ao player [sharktie/lg-iptv](https://github.com/sharktie/lg-iptv) customizado, com foco em fluidez pelo controle remoto, cores adaptativas de alto contraste, novidades reais de streaming cruzadas com o catálogo IPTV e pular abertura automático multi-API.
 
-> **Privacidade:** este repositório contém apenas o código-fonte público. **Nenhuma credencial de IPTV, chave de API, IP ou dado pessoal está incluído.** Cada usuário configura seus próprios dados diretamente nas configurações do app na TV.
-
----
-
-## Telas Iniciais Reais nas TVs (webOS 25 & webOS 5)
-
-| LG webOS 25 (com Wallpaper baixado via Wallpapers Online) | LG webOS 5 (rotação independente por sessão) |
-| :---: | :---: |
-| ![Home webOS 25](docs/screenshots/01-home.png) | ![Home webOS 5](docs/screenshots/01b-home-webos5.png) |
+> **Privacidade:** Nenhuma credencial pessoal de IPTV, token, chave de pareamento, servidor privado ou localização pessoal está incluída neste repositório ou na release.
 
 ---
 
-## Prints de Validação Real na TV
+## Capturas de Tela (TVs reais webOS 5 e webOS 25)
 
-### Wallpapers Estáticos Online (`Configurações → Plano de fundo → Wallpapers Online`)
-Abas **Explorar** (6 categorias: *Natureza*, *Cidades*, *Espaço*, *Abstratos*, *Minimalistas* e *Apple*) e **Meus Wallpapers** + botão **Restaurar padrão**, limite rígido de **10 MB** com indicador ao vivo, conversão para **JPEG estático 1920×1080 16:9 (150–400 KB)** compatível com webOS 5 e uso 100% offline:
+### Home com Cor Adaptativa por Região (webOS 5 — wallpaper claro / neve)
+![Home webOS 5 com cor adaptativa](docs/screenshots/01-home.png)
 
-![Wallpapers Online](docs/screenshots/09-wallpapers-online.png)
+### Home com Cor Adaptativa Mista (webOS 25 — céu escuro + nuvem clara)
+![Home webOS 25](docs/screenshots/01b-home-webos25.png)
 
-### Botão Azul — Recentes do IPTV
-Acesso instantâneo ao histórico de filmes e episódios assistidos no LG-IPTV, com atalho para continuar ou avançar para o próximo episódio:
+### Wallpapers Estáticos Online · Recentes (Botão Azul) · Favoritos (Botão Verde)
+| Wallpapers Online | Recentes (Azul) | Favoritos (Verde) |
+|---|---|---|
+| ![Wallpapers Online](docs/screenshots/09-wallpapers-online.png) | ![Recentes](docs/screenshots/02-blue-recentes.png) | ![Favoritos](docs/screenshots/03-favorites-overlay.png) |
 
-![Botão Azul Recentes](docs/screenshots/02-blue-recentes.png)
-
-### Botão Verde — Favoritos com Voltar Nível por Nível
-Toque rápido abre **Favoritos**; segurar o botão Verde por **650 ms** favorita/desfavorita instantaneamente o título focado (em qualquer aba, detalhes ou Novidades da Semana), com navegação de retorno passo a passo (`Episódios` → `Temporadas` → `Favoritos` → `Home`):
-
-| Favoritos (Botão Verde) | Episódios da Temporada | 1º Voltar (Seletor de Temporada) |
-| :---: | :---: | :---: |
-| ![Favoritos](docs/screenshots/03-favorites-overlay.png) | ![Episódios](docs/screenshots/04-favorites-episodes.png) | ![Voltar 1 nível](docs/screenshots/05-favorites-back-level1.png) |
-
-### LG-IPTV — Pular Abertura Automático (APIs) e Manual (`Pulos`)
-Detecção automática dos tempos de abertura, recapitulação, encerramento e créditos usando múltiplas APIs públicas — com resolução automática de `imdb_id` até para títulos em português e fallback manual preservado:
-
-| Botão `Pular abertura · OK` (`5:14`) | Pulo concluído (`5:32`) | Menu `Pulos` (auto + manual) |
-| :---: | :---: | :---: |
-| ![Pular abertura](docs/screenshots/06-iptv-skip-pill.png) | ![Após pular](docs/screenshots/07-iptv-after-skip.png) | ![Menu Pulos](docs/screenshots/08-iptv-pulos-menu.png) |
+### Pular Abertura Multi-API no LG-IPTV
+| Botão Pular Abertura | Pós-Pulo | Menu Pulos (Manual) |
+|---|---|---|
+| ![Pular Abertura](docs/screenshots/06-iptv-skip-pill.png) | ![Pós-Pulo](docs/screenshots/07-iptv-after-skip.png) | ![Menu Pulos](docs/screenshots/08-iptv-pulos-menu.png) |
 
 ---
 
-## Principais Recursos
+## Principais Funcionalidades
 
-### MonsLuma (Launcher / Home para webOS)
-- **Nova barra superior limpa:** **`Animes` · `Doramas` · `Séries` · `Filmes` · `Novidades da Semana` · `🔍`** (Configurações acessíveis pelo relógio ou botão do controle).
-- **Aba Doramas (`Doramas na Netflix`):** K-Dramas atualizados do catálogo Netflix Brasil via TMDB, filtrados pelo seu IPTV, com novidades semanais no 1º boot e rotação aleatória nas rotações seguintes.
-- **Aba "Novidades da Semana" (cruzamento inteligente com IPTV):**
-  - Lançamentos reais dos últimos **7 dias** no Brasil via **JustWatch GraphQL** (gratuito, sem API key, data real de entrada na plataforma) + fallback **TMDB**.
-  - Índice O(N) otimizado reaproveitando o catálogo Xtream já em memória (por `tmdb_id`, `imdb_id` e título normalizado sem `4K`/`FHD`/`HD`/`DUBLADO`/`LEGENDADO`).
-  - Exibe **exclusivamente** títulos disponíveis no seu IPTV, sem duplicados, com filtros por tipo (*Filmes*, *Séries*, *Animes*), plataforma (*Netflix*, *Prime Video*, *HBO Max*, *Disney+*, *Demais plataformas*), *Adicionados hoje*, *Novas temporadas* e *Novos episódios* — ocultando categorias vazias.
-  - Atualização automática diária (a cada **24 h**), limite de **5 MB**, navegação fluida pelo controle e abertura direta no LG-IPTV.
-- **Sistema de Wallpapers Estáticos Online:** limite de **10 MB**, conversão **1920×1080 16:9 JPEG (150–400 KB)**, offline após download, persistente após reiniciar e proteção contra exclusão do wallpaper ativo.
-- **Favoritos (650 ms), Capas com retry automático (15 s) e Boot otimizado no webOS 25.**
+### MonsLuma (Launcher Home)
+- **Barra superior limpa:** `Animes · Doramas · Séries · Filmes · Novidades da Semana · 🔍`.
+- **Cores adaptativas independentes por região:** amostra automaticamente o brilho do wallpaper ativo (online, upload ou embutido) separadamente para **Data/Saudação** e **Clima**, alternando entre tinta escura (`#11151C`) em fundos claros e branca em fundos escuros sem caixas opacas.
+- **Soneca com cancelamento em 1 clique (`×`):** botão compacto `×` ao lado da pílula da Soneca na Home (e linha *Desligar soneca* em *Configurações → Sistema*).
+- **Aba Doramas (`Doramas na Netflix`)** e **Novidades da Semana:** cruzamento real dos últimos 7 dias no Brasil (**JustWatch GraphQL** + **TMDB**) contra o catálogo IPTV Xtream, exibindo apenas títulos disponíveis no IPTV.
+- **Favoritos em 4 categorias (`Animes`, `Doramas`, `Séries`, `Filmes`):** reclassificação automática via TMDB `/tv/{id}` para manter animes (ex.: *One Piece*) e doramas na linha correta, sem duplicações, e retorno gradual nível por nível no botão Voltar.
+- **Wallpapers Estáticos Online (`Configurações → Plano de fundo → Wallpapers Online`):** 6 categorias (*Natureza*, *Cidades*, *Espaço*, *Abstratos*, *Minimalistas*, *Apple*), limite de 10 MB, conversão para JPEG 1920×1080 16:9 compatível com webOS 5 e uso 100% offline.
+- **Boot otimizado no webOS 25** e compatibilidade total com **webOS 5**.
 
 ### LG-IPTV Customizado (`lg-iptv/`)
-- **Pular abertura / encerramento multi-API** ([`lg-iptv/js/player/skip.js`](lg-iptv/js/player/skip.js)): IntroDB, SkipDB, TheIntroDB (`tmdb_id` + `imdb_id`), AniSkip (Jikan + fallback AniList GraphQL), Open Anime Timestamps e Cinemeta — preservando a marcação manual no menu **Pulos**.
-- **Progresso sincronizado (`Continue` e `Recentes`)** e deep links `play_movie`, `play_series` e `play_episode`.
+- **Pular abertura/encerramento automático multi-API:** IntroDB, SkipDB, TheIntroDB, AniSkip (via Jikan/AniList) e Cinemeta, mantendo a marcação manual no menu **Pulos**.
+- **Recentes e Continue** integrados ao launcher.
 
 ---
 
-## Instalação e Configuração
+## Créditos aos Projetos Originais
 
-1. Baixe o pacote `.ipk` na aba **[Releases](https://github.com/monscriser/LUMAPROJECT/releases)** (ou compile conforme [`development.md`](development.md)).
-2. Instale na TV LG com root via **webOS Homebrew Channel** ou `ares-install`.
-3. Configure **suas próprias credenciais** diretamente pela interface na TV (chave TMDB e conta Xtream IPTV).
-
----
-
-## Referências e Créditos aos Projetos Originais
-
-### Projetos Base
-- **Luma (webOS Home Launcher):** [ecklf/lg-luma](https://github.com/ecklf/lg-luma)
-- **LG-IPTV:** [sharktie/lg-iptv](https://github.com/sharktie/lg-iptv)
-- **webOS Homebrew Channel:** [webosbrew.org](https://www.webosbrew.org/)
-
-### Novidades de Streaming e Metadados
-- **JustWatch (GraphQL BR):** [anthonyfranc/simple-justwatch-js](https://github.com/anthonyfranc/simple-justwatch-js) · [kulboyIT/JustWatchAPI](https://github.com/kulboyIT/JustWatchAPI)
-- **TMDB:** [developer.themoviedb.org](https://developer.themoviedb.org/)
-- **Streaming Availability (referência):** [movieofthenight/streaming-availability-api](https://github.com/movieofthenight/streaming-availability-api) · [ts-streaming-availability](https://github.com/movieofthenight/ts-streaming-availability)
-- **Watchmode (referência):** [api.watchmode.com/docs](https://api.watchmode.com/docs)
-- **Cinemeta:** [v3-cinemeta.strem.io](https://v3-cinemeta.strem.io/) · **Jikan:** [jikan.moe](https://jikan.moe/) · **AniList:** [anilist.co](https://anilist.co/) · **Open-Meteo:** [open-meteo.com](https://open-meteo.com/)
-
-### Repositórios de Wallpapers Estáticos
-- **Bing Wallpaper Archive:** [npanuhin/Bing-Wallpaper-Archive](https://github.com/npanuhin/Bing-Wallpaper-Archive)
-- **macOS Wallpapers:** [LAYTAT/macOS-Wallpapers](https://github.com/LAYTAT/macOS-Wallpapers)
-- **GNOME Backgrounds (CC-BY-SA):** [GNOME/gnome-backgrounds](https://github.com/GNOME/gnome-backgrounds)
-- **Wallhaven API:** [wallhaven.cc/help/api](https://wallhaven.cc/help/api)
-
-### APIs de Pular Abertura / Encerramento
-- **IntroDB:** [api.introdb.app](https://api.introdb.app/) · **SkipDB:** [SkipDB-TV/skipdb](https://github.com/SkipDB-TV/skipdb) · **TheIntroDB:** [theintrodb.org](https://theintrodb.org/) · [TheIntroDB/theintrodb-npm](https://github.com/TheIntroDB/theintrodb-npm) · **AniSkip:** [aniskip/aniskip-api](https://github.com/aniskip/aniskip-api) · **Open Anime Timestamps:** [jonbarrow/open-anime-timestamps](https://github.com/jonbarrow/open-anime-timestamps) · **JumpSkip:** [JumpSkip/mpv-jumpskip](https://github.com/JumpSkip/mpv-jumpskip) · **Open Skip Database:** [The-Open-Skip-Database/db](https://github.com/The-Open-Skip-Database/db)
-
----
-
-## Licença
-
-Respeita as licenças dos projetos originais: veja [`license`](license) para o MonsLuma (baseado em `ecklf/lg-luma`) e `lg-iptv/package.json` (ISC, baseado em `sharktie/lg-iptv`).
+- [ecklf/lg-luma](https://github.com/ecklf/lg-luma) — Base original do launcher nativo Luma
+- [sharktie/lg-iptv](https://github.com/sharktie/lg-iptv) — Base do player IPTV para webOS
+- [webOS Homebrew Channel](https://www.webosbrew.org/) — Ecossistema homebrew webOS
+- [TMDB](https://developer.themoviedb.org/) · [simple-justwatch-js](https://github.com/anthonyfranc/simple-justwatch-js) · [JustWatchAPI](https://github.com/kulboyIT/JustWatchAPI)
+- [Wallhaven](https://wallhaven.cc/help/api) · [Bing-Wallpaper-Archive](https://github.com/npanuhin/Bing-Wallpaper-Archive) · [macOS-Wallpapers](https://github.com/LAYTAT/macOS-Wallpapers) · [GNOME Backgrounds](https://github.com/GNOME/gnome-backgrounds)
+- [IntroDB](https://api.introdb.app/) · [SkipDB](https://github.com/SkipDB-TV/skipdb) · [TheIntroDB](https://theintrodb.org/) · [AniSkip](https://github.com/aniskip/aniskip-api) · [Open Anime Timestamps](https://github.com/jonbarrow/open-anime-timestamps) · [JumpSkip](https://github.com/JumpSkip/mpv-jumpskip) · [Open Skip Database](https://github.com/The-Open-Skip-Database/db)

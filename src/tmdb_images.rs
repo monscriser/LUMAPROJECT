@@ -6,15 +6,21 @@
 
 use image::RgbaImage;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::Cursor,
-    sync::mpsc,
+    sync::{Arc, Condvar, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
 /// Failed poster downloads are retried after this cooldown instead of staying blank forever.
 const FAILED_RETRY_AFTER: Duration = Duration::from_secs(15);
+/// In-flight downloads older than this are eligible to be re-queued so no poster stays stuck forever.
+const INFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Number of parallel worker threads so slow wallpaper/JustWatch hosts never starve TMDB banners.
+const WORKER_COUNT: usize = 3;
+/// Cap queued work so switching tabs rapidly drops obsolete requests instead of building a backlog.
+const MAX_QUEUE_LEN: usize = 64;
 
 /// Poster width TMDB serves. Posters are 2:3, which fits a Home card without cropping.
 const SIZE: &str = "w342";
@@ -42,7 +48,16 @@ pub fn backdrop_key(backdrop_path: &str) -> Option<String> {
 }
 
 fn sized_key(size: &str, path: &str) -> Option<String> {
-    let name = path.strip_prefix('/')?;
+    let trimmed = path.trim();
+    // Accept both relative TMDB paths ("/abc.jpg") and full TMDB image URLs synced from MonsFlix.
+    let rel = if let Some(rest) = trimmed.strip_prefix("https://image.tmdb.org/t/p/") {
+        rest.find('/').map(|idx| &rest[idx..])?
+    } else if let Some(rest) = trimmed.strip_prefix("http://image.tmdb.org/t/p/") {
+        rest.find('/').map(|idx| &rest[idx..])?
+    } else {
+        trimmed
+    };
+    let name = rel.strip_prefix('/')?;
     let plain = !name.is_empty()
         && name.len() <= 128
         && !name.contains("..")
@@ -93,39 +108,67 @@ fn url(key: &str) -> Option<String> {
     None
 }
 
-/// Downloads and decodes posters on a worker thread. Replies come back in request order.
+/// Downloads and decodes posters on parallel worker threads (LIFO priority so currently visible
+/// banners & favorites always load first and never stall behind older tabs).
 pub struct PosterFetcher {
-    requests: mpsc::Sender<String>,
+    queue: Arc<(Mutex<VecDeque<String>>, Condvar)>,
     replies: mpsc::Receiver<(String, Option<RgbaImage>)>,
 }
 
 impl PosterFetcher {
     pub fn new() -> Self {
-        let (requests, jobs) = mpsc::channel::<String>();
-        // Bounded: a slow render thread holds back the worker rather than queueing decoded images.
-        let (sender, replies) = mpsc::sync_channel(8);
-        let _ = thread::Builder::new()
-            .name("tmdb-posters".into())
-            .spawn(move || {
-                let agent = ureq::Agent::config_builder()
-                    .timeout_global(Some(Duration::from_secs(6)))
-                    .max_redirects(3)
-                    .https_only(true)
-                    .proxy(None)
-                    .build()
-                    .new_agent();
-                while let Ok(key) = jobs.recv() {
-                    let image = url(&key).and_then(|url| fetch(&agent, &url));
-                    if sender.send((key, image)).is_err() {
-                        break;
+        let queue = Arc::new((Mutex::new(VecDeque::<String>::new()), Condvar::new()));
+        let (sender, replies) = mpsc::sync_channel(24);
+        for worker_idx in 0..WORKER_COUNT {
+            let queue = Arc::clone(&queue);
+            let sender = sender.clone();
+            let _ = thread::Builder::new()
+                .name(format!("tmdb-posters-{worker_idx}"))
+                .spawn(move || {
+                    let agent = ureq::Agent::config_builder()
+                        .timeout_global(Some(Duration::from_secs(6)))
+                        .max_redirects(3)
+                        .https_only(true)
+                        .proxy(None)
+                        .build()
+                        .new_agent();
+                    loop {
+                        let key = {
+                            let (lock, cvar) = &*queue;
+                            let mut q = match lock.lock() {
+                                Ok(g) => g,
+                                Err(_) => break,
+                            };
+                            while q.is_empty() {
+                                q = match cvar.wait(q) {
+                                    Ok(g) => g,
+                                    Err(_) => return,
+                                };
+                            }
+                            // Pop from back (LIFO): most recently requested visible cards load first
+                            q.pop_back()
+                        };
+                        let Some(key) = key else { continue };
+                        let image = url(&key).and_then(|url| fetch(&agent, &url));
+                        if sender.send((key, image)).is_err() {
+                            break;
+                        }
                     }
-                }
-            });
-        Self { requests, replies }
+                });
+        }
+        Self { queue, replies }
     }
 
     pub fn request(&self, key: String) {
-        let _ = self.requests.send(key);
+        let (lock, cvar) = &*self.queue;
+        if let Ok(mut q) = lock.lock() {
+            q.retain(|existing| existing != &key);
+            if q.len() >= MAX_QUEUE_LEN {
+                q.pop_front();
+            }
+            q.push_back(key);
+            cvar.notify_one();
+        }
     }
 
     pub fn try_recv(&self) -> Option<(String, Option<RgbaImage>)> {
@@ -167,7 +210,7 @@ fn decode(bytes: &[u8]) -> Option<RgbaImage> {
 #[derive(Default)]
 pub struct PosterCache {
     pending: Vec<String>,
-    inflight: HashSet<String>,
+    inflight: HashMap<String, Instant>,
     failed: HashMap<String, Instant>,
     ready: HashSet<String>,
 }
@@ -210,7 +253,9 @@ impl PosterCache {
                 continue;
             }
             changed |= self.ready.remove(key);
-            if self.inflight.contains(key) {
+            if let Some(&started) = self.inflight.get(key)
+                && now.duration_since(started) < INFLIGHT_TIMEOUT
+            {
                 continue;
             }
             if let Some(&failed_at) = self.failed.get(key)
@@ -218,7 +263,7 @@ impl PosterCache {
             {
                 continue;
             }
-            self.inflight.insert(key.clone());
+            self.inflight.insert(key.clone(), now);
             self.pending.push(key.clone());
         }
         changed

@@ -25,6 +25,7 @@ mod iptv_store;
 mod luna;
 mod markets;
 mod model;
+mod monsserver;
 mod online_wallpapers;
 mod platform;
 mod preload;
@@ -963,6 +964,7 @@ fn run() -> Result<(), String> {
     if let Some(dir) = preferences_path.parent() {
         state.set_novidades_cache_dir(dir.to_path_buf());
         state.set_online_wallpapers_dir(dir.to_path_buf());
+        state.set_monsserver_dir(dir.to_path_buf());
     }
     state.warm_iptv_catalog();
     if let Some(version) = &options.test_update_version {
@@ -1779,6 +1781,8 @@ fn run() -> Result<(), String> {
             visible,
             OffsetDateTime::now_utc().unix_timestamp(),
         );
+        let active_bg = assets.background(&state, &state.preferences.background);
+        state.sync_home_contrast(&active_bg);
         let tmdb_changed = state.tmdb_tick(visible);
         state.dirty |= tmdb_changed;
         // Posters: uploaded here, on the SDL thread, before this pass builds its frame.
@@ -1802,6 +1806,22 @@ fn run() -> Result<(), String> {
         }
         let iptv_search_changed = state.iptv_search_tick();
         state.dirty |= iptv_search_changed;
+        if state.monsserver_tick() {
+            state.dirty = true;
+        }
+        if state.take_favorites_need_save() {
+            state.dirty = true;
+            running &= effects(
+                vec![state::Effect::Save],
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+        }
         if let Some(saved_effects) = state.online_wallpapers_tick() {
             state.dirty = true;
             running &= effects(

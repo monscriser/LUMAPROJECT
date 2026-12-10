@@ -287,6 +287,88 @@ pub fn wallpaper_custom_id(source_id: &str) -> String {
     format!("custom-{h1:016x}{h2:016x}")
 }
 
+/// Regional luminance flags sampled from the active wallpaper so Home widgets (date/greeting,
+/// weather and clock) adapt between light and dark ink without opaque backdrop boxes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HomeContrast {
+    pub greeting_dark: bool,
+    pub weather_dark: bool,
+    pub clock_dark: bool,
+}
+
+fn region_is_bright(
+    rgb: &image::RgbImage,
+    x0_pct: u32,
+    x1_pct: u32,
+    y0_pct: u32,
+    y1_pct: u32,
+    mean_threshold: u64,
+    bright_pixel_luma: u64,
+    bright_ratio_pct: u64,
+) -> bool {
+    let (w, h) = rgb.dimensions();
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let x0 = (w * x0_pct) / 100;
+    let x1 = ((w * x1_pct) / 100).max(x0 + 1).min(w);
+    let y0 = (h * y0_pct) / 100;
+    let y1 = ((h * y1_pct) / 100).max(y0 + 1).min(h);
+    let step_x = ((x1 - x0) / 32).max(1);
+    let step_y = ((y1 - y0) / 20).max(1);
+    let mut sum: u64 = 0;
+    let mut bright: u64 = 0;
+    let mut count: u64 = 0;
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            let p = rgb.get_pixel(x, y);
+            let luma =
+                (u64::from(p[0]) * 299 + u64::from(p[1]) * 587 + u64::from(p[2]) * 114) / 1000;
+            sum += luma;
+            if luma >= bright_pixel_luma {
+                bright += 1;
+            }
+            count += 1;
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if count == 0 {
+        return false;
+    }
+    let mean = sum / count;
+    let bright_pct = (bright * 100) / count;
+    mean >= mean_threshold || bright_pct >= bright_ratio_pct
+}
+
+/// Measures the luminance of the greeting, weather and clock areas of a wallpaper image.
+pub fn measure_home_contrast(path: &Path) -> HomeContrast {
+    let Ok(bytes) = fs::read(path) else {
+        return HomeContrast::default();
+    };
+    let Ok(img) = image::load_from_memory(&bytes) else {
+        return HomeContrast::default();
+    };
+    let rgb = img.to_rgb8();
+    HomeContrast {
+        // Date + Greeting ("QUARTA-FEIRA..." + "Boa noite.") on top-left
+        greeting_dark: region_is_bright(&rgb, 4, 42, 16, 36, 125, 158, 35),
+        // Weather line ("26°C · São Paulo · Noite limpa") right below greeting
+        weather_dark: region_is_bright(&rgb, 4, 42, 34, 48, 128, 160, 38),
+        // Clock pill sits inside translucent dark glass; keep white ink legible
+        clock_dark: false,
+    }
+}
+
+/// Samples the top-left greeting area of an image (preferring its small thumbnail) to decide
+/// whether Home greeting/date text should adapt to dark ink on bright wallpapers.
+#[allow(dead_code)]
+pub fn is_top_left_bright(path: &Path) -> bool {
+    measure_home_contrast(path).greeting_dark
+}
+
 /// Deletes a downloaded online wallpaper, refusing to delete the currently active wallpaper.
 pub fn delete_saved_wallpaper(
     base: &Path,
@@ -416,9 +498,9 @@ fn fetch_category_catalog(
         }
         WallpaperCategory::Nature | WallpaperCategory::Cities | WallpaperCategory::Space => {
             let query = match category {
-                WallpaperCategory::Nature => "nature landscape",
-                WallpaperCategory::Cities => "city skyline night",
-                WallpaperCategory::Space => "space galaxy nebula",
+                WallpaperCategory::Nature => "nature",
+                WallpaperCategory::Cities => "city",
+                WallpaperCategory::Space => "space",
                 _ => "landscape",
             };
             if let Ok(mut wh) = fetch_wallhaven(agent, query, category) {
@@ -432,8 +514,8 @@ fn fetch_category_catalog(
         }
         WallpaperCategory::Abstract | WallpaperCategory::Minimalist => {
             let query = match category {
-                WallpaperCategory::Abstract => "abstract gradient dark",
-                WallpaperCategory::Minimalist => "minimalism dark clean",
+                WallpaperCategory::Abstract => "abstract",
+                WallpaperCategory::Minimalist => "minimalism",
                 _ => "minimal",
             };
             if let Ok(mut wh) = fetch_wallhaven(agent, query, category) {
@@ -464,7 +546,7 @@ fn fetch_wallhaven(
 ) -> Result<Vec<OnlineWallpaperItem>, String> {
     let q_enc = query.replace(' ', "+");
     let url = format!(
-        "https://wallhaven.cc/api/v1/search?q={q_enc}&categories=100&purity=100&ratios=16x9&atleast=1920x1080&sorting=toplist&page=1"
+        "https://wallhaven.cc/api/v1/search?q={q_enc}&categories=100&purity=100&ratios=16x9&resolutions=1920x1080,2560x1440&sorting=favorites&page=1"
     );
     let resp = agent
         .get(&url)
@@ -649,22 +731,24 @@ fn download_and_install(
         .read_to_vec()
         .map_err(|e| format!("Falha ao ler imagem: {e}"))?;
 
-    // 3. Decode safely and convert to static 1920x1080 16:9 JPEG (150-400 KB) + 384x216 thumb
+    // 3. Decode safely within TV RAM budget (prevents webOS OOM killer resetting Luma on 6K/8K images)
     let mut reader = image::ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .map_err(|e| format!("Formato de imagem inválido: {e}"))?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(256 * 1024 * 1024);
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(2560);
+    limits.max_alloc = Some(48 * 1024 * 1024);
     reader.limits(limits);
     let rgba = reader
         .decode()
-        .map_err(|e| format!("Não foi possível decodificar a imagem: {e}"))?
+        .map_err(|_| "Imagem muito grande para a memória da TV. Tente outra opção.".to_string())?
         .into_rgba8();
+    drop(bytes);
 
     let full_jpeg = encode_16x9_jpeg(&rgba, MAX_WIDTH, MAX_HEIGHT, TARGET_MAX_BYTES)?;
     let thumb_jpeg = encode_16x9_jpeg(&rgba, 384, 216, 48 * 1024)?;
+    drop(rgba);
 
     // 4. Final 10 MB budget check before writing permanent files
     let needed = (full_jpeg.len() + thumb_jpeg.len()) as u64;
@@ -679,6 +763,9 @@ fn download_and_install(
         .map_err(|e| format!("Erro ao gravar wallpaper: {e}"))?;
     fs::write(wp_dir.join("thumbnail.jpg"), &thumb_jpeg)
         .map_err(|e| format!("Erro ao gravar miniatura: {e}"))?;
+    let meta_json = serde_json::json!({ "id": custom_id }).to_string();
+    fs::write(wp_dir.join("metadata.json"), meta_json)
+        .map_err(|e| format!("Erro ao gravar metadados: {e}"))?;
 
     // Track permanent footprint inside saved/ so measure_storage accounts for every byte
     let sdir = saved_dir(base);

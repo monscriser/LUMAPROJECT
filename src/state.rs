@@ -33,6 +33,8 @@ pub const SMOOTH_DRAWER_FADE_SETTING: usize = 19;
 pub const ENERGY_SAVING_SETTING: usize = 20;
 /// System row that cycles the TV's Soneca (sleep timer, `time` > `sleepTimer`), which turns the TV off.
 pub const SCREEN_OFF_SETTING: usize = 22;
+/// Dedicated action that immediately turns off an active Soneca timer.
+pub const SCREEN_OFF_CANCEL_SETTING: usize = 24;
 /// Minutes the Soneca row cycles through: Off, then each of these, then Off again. The TVs accept
 /// these values; 7 and 15 are rejected with "No matched extended item".
 pub const SCREEN_OFF_CHOICES: [u32; 8] = [10, 20, 30, 60, 90, 120, 180, 240];
@@ -231,6 +233,12 @@ pub enum Target {
     WallpaperCategory(usize),
     OnlineWallpaperCard(usize),
     DeleteSavedWallpaper(usize),
+    MonsServerToggle,
+    MonsServerPairCode,
+    MonsServerSyncNow,
+    MonsServerDevices,
+    MonsServerDiagnostics,
+    MonsServerUnlink,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -331,6 +339,7 @@ pub enum Subpage {
     WeatherIcons,
     Attributions,
     IptvSearchSettings,
+    MonsServerSync,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -510,17 +519,19 @@ pub enum TmdbCardMediaType {
     Movie,
     Series,
     Anime,
+    Dorama,
 }
 
 /// TMDB pages pooled per rail. Each rail rotates through every title of these pages, so a large
 /// IPTV list shows many different banners instead of the same few.
 const TMDB_POOL_PAGES: u32 = 8;
 
-/// The favourites overlay's rows, top to bottom: Anime, Movies, Series.
-pub const FAVORITE_KINDS: [TmdbCardMediaType; 3] = [
+/// The favourites overlay's rows, top to bottom: Anime, Doramas, Series, Movies.
+pub const FAVORITE_KINDS: [TmdbCardMediaType; 4] = [
     TmdbCardMediaType::Anime,
-    TmdbCardMediaType::Movie,
+    TmdbCardMediaType::Dorama,
     TmdbCardMediaType::Series,
+    TmdbCardMediaType::Movie,
 ];
 
 /// A stored favourite as the card that the detail views and the favourites overlay draw.
@@ -532,7 +543,13 @@ fn favorite_card(favorite: &crate::model::TmdbFavorite) -> TmdbCard {
         poster: favorite
             .poster_path
             .as_deref()
-            .and_then(crate::tmdb_images::key),
+            .and_then(crate::tmdb_images::key)
+            .or_else(|| {
+                favorite
+                    .backdrop_path
+                    .as_deref()
+                    .and_then(crate::tmdb_images::key)
+            }),
         tmdb_id: favorite.tmdb_id,
         media_type: favorite.media,
         poster_path: favorite.poster_path.clone(),
@@ -633,6 +650,10 @@ pub struct State {
     pub tmdb_detail_card: Option<(usize, usize)>,
     /// The favourite a series or anime detail was opened from; it takes the place of a Home card.
     pub tmdb_detail_item: Option<TmdbCard>,
+    /// TMDB TV ids already queued/checked for Anime/Dorama reclassification in this session.
+    classified_tv_favorites: std::collections::HashSet<u32>,
+    /// Set when favorites were modified/reclassified in the background and should be persisted.
+    favorites_need_save: bool,
     /// The movie whose detail banner is open: its synopsis, a larger backdrop and the play button.
     pub tmdb_movie_card: Option<TmdbCard>,
     /// Loading state for detail view seasons/episodes.
@@ -677,6 +698,11 @@ pub struct State {
     pub online_wp_saved: Vec<crate::online_wallpapers::SavedWallpaper>,
     pub online_wp_storage: crate::online_wallpapers::StorageUsage,
     pub online_wp_loading: bool,
+    pub home_text_dark: bool,
+    pub home_weather_dark: bool,
+    pub home_clock_dark: bool,
+    home_contrast_source: String,
+    pub monsserver: crate::monsserver::MonsServerClient,
     pub online_wp_downloading: Option<String>,
     pub online_wp_error: Option<String>,
     tmdb_applied_config: crate::tmdb::TmdbConfig,
@@ -774,6 +800,8 @@ impl State {
             tmdb_detail_episodes: Vec::new(),
             tmdb_detail_card: None,
             tmdb_detail_item: None,
+            classified_tv_favorites: std::collections::HashSet::new(),
+            favorites_need_save: false,
             tmdb_movie_card: None,
             tmdb_detail_loading: false,
             tmdb_detail_season: None,
@@ -809,6 +837,11 @@ impl State {
             online_wp_saved: Vec::new(),
             online_wp_storage: crate::online_wallpapers::StorageUsage::default(),
             online_wp_loading: false,
+            home_text_dark: false,
+            home_weather_dark: false,
+            home_clock_dark: false,
+            home_contrast_source: String::new(),
+            monsserver: crate::monsserver::MonsServerClient::new(),
             online_wp_downloading: None,
             online_wp_error: None,
             tmdb_applied_config,
@@ -967,6 +1000,7 @@ impl State {
             TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Series(response)) => {
                 let media_type = match section {
                     crate::tmdb::TmdbSection::TrendingAnime => TmdbCardMediaType::Anime,
+                    crate::tmdb::TmdbSection::TrendingDoramas => TmdbCardMediaType::Dorama,
                     _ => TmdbCardMediaType::Series,
                 };
                 let available = self.tmdb_iptv_filter_active();
@@ -1037,7 +1071,7 @@ impl State {
                 self.tmdb_movie_card = Some(card);
                 self.focus = Target::TmdbMoviePlay;
             }
-            TmdbCardMediaType::Series | TmdbCardMediaType::Anime => {
+            TmdbCardMediaType::Series | TmdbCardMediaType::Anime | TmdbCardMediaType::Dorama => {
                 let tmdb_id = card.tmdb_id;
                 self.tmdb_detail_item = Some(card);
                 self.focus = Target::TmdbDetail {
@@ -1053,32 +1087,145 @@ impl State {
     /// Stars the card, or removes it when it is already starred, and saves the preferences.
     pub fn toggle_favorite(&mut self, card: &TmdbCard) -> Vec<Effect> {
         let language = self.preferences.language;
+        let is_movie = card.media_type == TmdbCardMediaType::Movie;
         let position = self.preferences.tmdb_favorites.iter().position(|favorite| {
-            favorite.media == card.media_type && favorite.tmdb_id == card.tmdb_id
+            let fav_is_movie = favorite.media == TmdbCardMediaType::Movie;
+            fav_is_movie == is_movie && favorite.tmdb_id == card.tmdb_id
         });
         match position {
             Some(index) => {
-                self.preferences.tmdb_favorites.remove(index);
+                let removed = self.preferences.tmdb_favorites.remove(index);
+                self.monsserver.enqueue_favorite(&removed, false);
                 self.notify(language.t("tmdbFavoriteRemoved"));
             }
             None => {
-                self.preferences
-                    .tmdb_favorites
-                    .push(crate::model::TmdbFavorite {
-                        media: card.media_type,
-                        tmdb_id: card.tmdb_id,
-                        title: card.title.clone(),
-                        year: card.year.clone(),
-                        rating: card.rating,
-                        poster_path: card.poster_path.clone(),
-                        backdrop_path: card.backdrop_path.clone(),
-                        overview: card.overview.clone(),
-                    });
+                let fav = crate::model::TmdbFavorite {
+                    media: card.media_type,
+                    tmdb_id: card.tmdb_id,
+                    title: card.title.clone(),
+                    year: card.year.clone(),
+                    rating: card.rating,
+                    poster_path: card.poster_path.clone(),
+                    backdrop_path: card.backdrop_path.clone(),
+                    overview: card.overview.clone(),
+                };
+                self.monsserver.enqueue_favorite(&fav, true);
+                self.preferences.tmdb_favorites.push(fav);
+                if card.media_type == TmdbCardMediaType::Series {
+                    self.reclassify_series_favorites();
+                }
                 self.notify(language.t("tmdbFavoriteAdded"));
             }
         }
         self.dirty = true;
         vec![Effect::Save]
+    }
+
+    pub fn take_favorites_need_save(&mut self) -> bool {
+        let need = self.favorites_need_save;
+        self.favorites_need_save = false;
+        need
+    }
+
+    /// Deduplicates TV favourites (preferring Anime/Dorama over generic Series), immediately reclassifies
+    /// any Series favourite already present in the loaded Anime/Dorama TMDB rails, and queues background
+    /// TMDB `/tv/{id}` classification for remaining Series favourites so Anime/Dorama entries (e.g. One Piece)
+    /// always appear in their proper row.
+    pub fn reclassify_series_favorites(&mut self) -> bool {
+        let mut changed = false;
+
+        // 1. Deduplicate by (is_movie, tmdb_id), keeping the most specific media type (Anime/Dorama > Series)
+        //    and preserving the best artwork/metadata.
+        let mut deduped: Vec<crate::model::TmdbFavorite> =
+            Vec::with_capacity(self.preferences.tmdb_favorites.len());
+        for fav in self.preferences.tmdb_favorites.drain(..) {
+            let is_movie = fav.media == TmdbCardMediaType::Movie;
+            if let Some(existing) = deduped.iter_mut().find(|e| {
+                (e.media == TmdbCardMediaType::Movie) == is_movie && e.tmdb_id == fav.tmdb_id
+            }) {
+                changed = true;
+                if existing.media == TmdbCardMediaType::Series
+                    && matches!(
+                        fav.media,
+                        TmdbCardMediaType::Anime | TmdbCardMediaType::Dorama
+                    )
+                {
+                    existing.media = fav.media;
+                }
+                if existing.poster_path.is_none() && fav.poster_path.is_some() {
+                    existing.poster_path = fav.poster_path;
+                }
+                if existing.backdrop_path.is_none() && fav.backdrop_path.is_some() {
+                    existing.backdrop_path = fav.backdrop_path;
+                }
+                if existing.overview.is_empty() && !fav.overview.is_empty() {
+                    existing.overview = fav.overview;
+                }
+                if existing.rating <= 0.0 && fav.rating > 0.0 {
+                    existing.rating = fav.rating;
+                }
+            } else {
+                deduped.push(fav);
+            }
+        }
+        self.preferences.tmdb_favorites = deduped;
+
+        // 2. Instant in-memory reclassification from already-loaded Anime / Doramas rails.
+        let mut anime_ids = std::collections::HashSet::new();
+        if let TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Series(resp)) =
+            &self.tmdb_sections[crate::tmdb::TmdbSection::TrendingAnime.index()]
+        {
+            for show in &resp.results {
+                anime_ids.insert(show.id);
+            }
+        }
+        let mut dorama_ids = std::collections::HashSet::new();
+        if let TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Series(resp)) =
+            &self.tmdb_sections[crate::tmdb::TmdbSection::TrendingDoramas.index()]
+        {
+            for show in &resp.results {
+                dorama_ids.insert(show.id);
+            }
+        }
+
+        let mut to_classify = Vec::new();
+        for fav in &mut self.preferences.tmdb_favorites {
+            if fav.media != TmdbCardMediaType::Series || fav.tmdb_id == 0 {
+                continue;
+            }
+            if anime_ids.contains(&fav.tmdb_id) {
+                fav.media = TmdbCardMediaType::Anime;
+                self.classified_tv_favorites.insert(fav.tmdb_id);
+                changed = true;
+            } else if dorama_ids.contains(&fav.tmdb_id) {
+                fav.media = TmdbCardMediaType::Dorama;
+                self.classified_tv_favorites.insert(fav.tmdb_id);
+                changed = true;
+            } else if !self.classified_tv_favorites.contains(&fav.tmdb_id) {
+                to_classify.push(fav.tmdb_id);
+            }
+        }
+
+        // 3. Queue background TMDB `/tv/{id}` classification for remaining Series favourites.
+        let config = tmdb_config(&self.preferences);
+        if config.api_key.is_some() {
+            for tv_id in to_classify.into_iter().take(6) {
+                let request_id = self.tmdb_next_request_id() + 1000;
+                if self
+                    .tmdb_service
+                    .request_classify_tv(request_id, tv_id, config.clone())
+                    .is_ok()
+                {
+                    self.classified_tv_favorites.insert(tv_id);
+                }
+            }
+        }
+
+        if changed {
+            self.favorites_need_save = true;
+            self.dirty = true;
+        }
+        changed
     }
 
     /// The green button. A quick press opens the favourites; a long press stars the focused title.
@@ -1148,6 +1295,7 @@ impl State {
         if self.overlay.is_some() {
             return vec![];
         }
+        self.reclassify_series_favorites();
         let first = FAVORITE_KINDS
             .iter()
             .position(|kind| !self.favorite_cards(*kind).is_empty());
@@ -1250,6 +1398,12 @@ impl State {
                             .poster_path
                             .as_deref()
                             .and_then(crate::tmdb_images::key)
+                            .or_else(|| {
+                                favorite
+                                    .backdrop_path
+                                    .as_deref()
+                                    .and_then(crate::tmdb_images::key)
+                            })
                     }),
             );
         }
@@ -1279,6 +1433,53 @@ impl State {
         self.online_wp_saved = crate::online_wallpapers::load_saved_list(&dir);
         self.online_wp_storage = crate::online_wallpapers::measure_storage(&dir);
         self.online_wp_dir = Some(dir);
+        self.refresh_home_text_contrast();
+    }
+
+    /// Measures contrast directly from the exact image file currently rendered as Home background.
+    /// Runs only when the resolved background image path changes.
+    pub fn sync_home_contrast(&mut self, image_path: &str) -> bool {
+        if image_path == self.home_contrast_source {
+            return false;
+        }
+        self.home_contrast_source = image_path.to_owned();
+        let contrast =
+            crate::online_wallpapers::measure_home_contrast(std::path::Path::new(image_path));
+        let changed = self.home_text_dark != contrast.greeting_dark
+            || self.home_weather_dark != contrast.weather_dark
+            || self.home_clock_dark != contrast.clock_dark;
+        self.home_text_dark = contrast.greeting_dark;
+        self.home_weather_dark = contrast.weather_dark;
+        self.home_clock_dark = contrast.clock_dark;
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
+    pub fn refresh_home_text_contrast(&mut self) {
+        // Force re-evaluation on next frame using the exact active background image path.
+        self.home_contrast_source.clear();
+    }
+
+    pub fn set_monsserver_dir(&mut self, dir: std::path::PathBuf) {
+        self.monsserver.set_storage_dir(dir);
+        self.monsserver.trigger_sync(false);
+    }
+
+    pub fn monsserver_tick(&mut self) -> bool {
+        let (changed, toast) = self.monsserver.poll(
+            &mut self.iptv_search.store,
+            &mut self.preferences.tmdb_favorites,
+        );
+        if let Some(msg) = toast {
+            self.notify(msg);
+        }
+        if changed {
+            self.reclassify_series_favorites();
+            self.favorites_need_save = true;
+        }
+        changed
     }
 
     pub fn online_wallpapers_tick(&mut self) -> Option<Vec<Effect>> {
@@ -1325,6 +1526,7 @@ impl State {
                                 }
                             }
                             self.preferences.background = saved.id.clone();
+                            self.refresh_home_text_contrast();
                             self.notify("Wallpaper baixado e aplicado!");
                             out_effects = Some(vec![Effect::Save]);
                         }
@@ -1505,14 +1707,41 @@ impl State {
                         {
                             self.focus = Target::TmdbSeason(0);
                         }
+                        self.tmdb_detail_loading = false;
                     }
                     Ok(crate::tmdb::TmdbItems::Episodes(episodes)) => {
                         self.tmdb_detail_episodes = episodes;
+                        self.tmdb_detail_loading = false;
                     }
-                    Ok(_) => {}
-                    Err(error) => eprintln!("TMDB detail error: {error}"),
+                    Ok(crate::tmdb::TmdbItems::TvKind(tv_id, kind)) => {
+                        let target_media = match kind {
+                            crate::tmdb::TvKind::Anime => Some(TmdbCardMediaType::Anime),
+                            crate::tmdb::TvKind::Dorama => Some(TmdbCardMediaType::Dorama),
+                            crate::tmdb::TvKind::Series => None,
+                        };
+                        if let Some(new_media) = target_media {
+                            let mut updated = false;
+                            for fav in &mut self.preferences.tmdb_favorites {
+                                if fav.tmdb_id == tv_id && fav.media == TmdbCardMediaType::Series {
+                                    fav.media = new_media;
+                                    updated = true;
+                                }
+                            }
+                            if updated {
+                                self.favorites_need_save = true;
+                                changed = true;
+                            }
+                        }
+                        continue;
+                    }
+                    Ok(_) => {
+                        self.tmdb_detail_loading = false;
+                    }
+                    Err(error) => {
+                        eprintln!("TMDB detail error: {error}");
+                        self.tmdb_detail_loading = false;
+                    }
                 }
-                self.tmdb_detail_loading = false;
                 changed = true;
                 continue;
             }
@@ -1536,7 +1765,23 @@ impl State {
                 Ok(items) => TmdbSectionState::Loaded(items),
                 Err(_) => TmdbSectionState::Error { at: Instant::now() },
             };
+            if matches!(
+                section,
+                crate::tmdb::TmdbSection::TrendingAnime | crate::tmdb::TmdbSection::TrendingDoramas
+            ) {
+                let _ = self.reclassify_series_favorites();
+            }
             changed = true;
+        }
+
+        if config.api_key.is_some()
+            && self.preferences.tmdb_favorites.iter().any(|fav| {
+                fav.media == TmdbCardMediaType::Series
+                    && fav.tmdb_id != 0
+                    && !self.classified_tv_favorites.contains(&fav.tmdb_id)
+            })
+        {
+            changed |= self.reclassify_series_favorites();
         }
 
         // Retry TMDB errors after 30 seconds
@@ -1977,7 +2222,13 @@ impl State {
             StoreIntent::RandomFavourite => random_favourite(&store.favourites),
             _ => None,
         };
+        self.monsserver.enqueue_watched_snapshot(&store);
         self.iptv_search.store = store;
+        self.monsserver
+            .merge_cached_into(&mut self.iptv_search.store);
+        if intent == StoreIntent::Recents {
+            self.monsserver.trigger_sync(false);
+        }
         if intent == StoreIntent::Recents
             && self.iptv_search.recents
             && self.focus == Target::IptvSearchClose
@@ -3170,6 +3421,7 @@ impl State {
             Some(Subpage::AppDrawer) => Target::Setting(13),
             Some(Subpage::RecentApps) => Target::Setting(12),
             Some(Subpage::IptvSearchSettings) => Target::Setting(21),
+            Some(Subpage::MonsServerSync) => Target::Setting(23),
             None => Target::Sidebar(self.section),
         };
         self.scroll = 0.;
@@ -3751,6 +4003,14 @@ impl State {
                     Target::IptvUsername,
                     Target::IptvPassword,
                 ]),
+                Some(Subpage::MonsServerSync) => Some(&[
+                    Target::MonsServerToggle,
+                    Target::MonsServerPairCode,
+                    Target::MonsServerSyncNow,
+                    Target::MonsServerDevices,
+                    Target::MonsServerDiagnostics,
+                    Target::MonsServerUnlink,
+                ]),
                 _ => None,
             };
             if let Some(rows) = setting_rows
@@ -3928,7 +4188,7 @@ impl State {
                 self.close_subpage();
                 return vec![];
             }
-            if matches!(self.focus, Target::Setting(n) if n != crate::state::ENERGY_SAVING_SETTING && n != crate::state::SCREEN_OFF_SETTING)
+            if matches!(self.focus, Target::Setting(n) if n != crate::state::ENERGY_SAVING_SETTING && n != crate::state::SCREEN_OFF_SETTING && n != crate::state::SCREEN_OFF_CANCEL_SETTING)
                 && matches!(direction, Direction::Right)
             {
                 return vec![];
@@ -3948,15 +4208,22 @@ impl State {
                 self.focus(Target::SettingsMenu, controls);
                 return vec![];
             }
-            // Energy saving and the screen-off timer sit under the clock on Home.
+            // Energy saving and the screen-off timer (plus optional Cancel pill) sit under the dock on Home.
             if self.page == Page::Home
                 && matches!(
                     self.focus,
                     Target::Setting(crate::state::ENERGY_SAVING_SETTING)
                         | Target::Setting(crate::state::SCREEN_OFF_SETTING)
+                        | Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING)
                 )
             {
                 match direction {
+                    Direction::Left
+                        if self.focus
+                            == Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING) =>
+                    {
+                        self.focus(Target::Setting(crate::state::SCREEN_OFF_SETTING), controls);
+                    }
                     Direction::Left
                         if self.focus == Target::Setting(crate::state::SCREEN_OFF_SETTING) =>
                     {
@@ -3969,6 +4236,15 @@ impl State {
                         if self.focus == Target::Setting(crate::state::ENERGY_SAVING_SETTING) =>
                     {
                         self.focus(Target::Setting(crate::state::SCREEN_OFF_SETTING), controls);
+                    }
+                    Direction::Right
+                        if self.focus == Target::Setting(crate::state::SCREEN_OFF_SETTING)
+                            && self.screen_off_remaining().is_some() =>
+                    {
+                        self.focus(
+                            Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING),
+                            controls,
+                        );
                     }
                     // The pills sit under the dock: Up returns to the app above them.
                     Direction::Up => {
@@ -4240,12 +4516,32 @@ impl State {
                         | Target::UniversalSearch
                         | Target::Sidebar(_)
                         | Target::TvSettings
+                        | Target::RestoreDefaultWallpaper
+                        | Target::DeleteSavedWallpaper(_)
                 )
             {
                 if let Target::Background(index) = self.focus {
                     if index % 3 != 0 { /* left follows gallery order */
                     } else {
                         self.focus(Target::Sidebar(self.section), controls);
+                        return vec![];
+                    }
+                } else if let Target::OnlineWallpaperCard(index) = self.focus {
+                    if index % 3 != 0 { /* left follows online wallpaper grid */
+                    } else {
+                        self.close_subpage();
+                        return vec![];
+                    }
+                } else if let Target::WallpaperCategory(index) = self.focus {
+                    if index > 0 { /* left moves to previous category chip */
+                    } else {
+                        self.close_subpage();
+                        return vec![];
+                    }
+                } else if let Target::WallpaperGalleryTab(index) = self.focus {
+                    if index > 0 { /* left moves to Explorar tab */
+                    } else {
+                        self.close_subpage();
                         return vec![];
                     }
                 } else {
@@ -5004,7 +5300,9 @@ impl State {
                         self.focus = Target::TmdbMoviePlay;
                         self.dirty = true;
                     }
-                    TmdbCardMediaType::Series | TmdbCardMediaType::Anime => {
+                    TmdbCardMediaType::Series
+                    | TmdbCardMediaType::Anime
+                    | TmdbCardMediaType::Dorama => {
                         // Series/Anime: open detail view to select season/episode
                         self.tmdb_detail_item = None;
                         self.tmdb_detail_card = Some((section.index(), slot));
@@ -5322,6 +5620,7 @@ impl State {
             }
             Target::RestoreDefaultWallpaper => {
                 self.preferences.background = "midnight".to_string();
+                self.refresh_home_text_contrast();
                 self.notify("Wallpaper padrão restaurado");
                 self.dirty = true;
                 return vec![Effect::Save];
@@ -5360,6 +5659,7 @@ impl State {
                         let custom_id = crate::online_wallpapers::wallpaper_custom_id(&item.id);
                         if self.online_wp_saved.iter().any(|w| w.id == custom_id) {
                             self.preferences.background = custom_id;
+                            self.refresh_home_text_contrast();
                             self.notify("Wallpaper aplicado (offline)!");
                             self.dirty = true;
                             return vec![Effect::Save];
@@ -5378,6 +5678,7 @@ impl State {
                 crate::online_wallpapers::GalleryTab::MyWallpapers => {
                     if let Some(saved) = self.online_wp_saved.get(idx) {
                         self.preferences.background = saved.id.clone();
+                        self.refresh_home_text_contrast();
                         self.notify("Wallpaper aplicado!");
                         self.dirty = true;
                         return vec![Effect::Save];
@@ -5403,6 +5704,53 @@ impl State {
                     }
                     self.dirty = true;
                 }
+            }
+            Target::MonsServerToggle => {
+                self.monsserver.toggle_enabled();
+                let label = if self.monsserver.persisted.enabled {
+                    "Sincronização MonsServer ativada"
+                } else {
+                    "Sincronização MonsServer desativada"
+                };
+                self.notify(label);
+                self.dirty = true;
+            }
+            Target::MonsServerPairCode => {
+                if self.monsserver.is_paired() {
+                    self.monsserver.request_pairing_code();
+                    self.notify("Gerando código temporário...");
+                } else {
+                    self.notify("Pareie usando o código do MonsFlix ou monsserver_sync.json");
+                }
+                self.dirty = true;
+            }
+            Target::MonsServerSyncNow => {
+                if self.monsserver.is_paired() {
+                    self.monsserver.trigger_sync(true);
+                    self.notify("Sincronizando com MonsServer...");
+                } else {
+                    self.notify("Dispositivo ainda não pareado ao MonsServer");
+                }
+                self.dirty = true;
+            }
+            Target::MonsServerDevices => {
+                if self.monsserver.is_paired() {
+                    self.monsserver.request_devices();
+                    self.notify("Atualizando dispositivos vinculados...");
+                } else {
+                    self.notify("Dispositivo não pareado");
+                }
+                self.dirty = true;
+            }
+            Target::MonsServerDiagnostics => {
+                self.monsserver.request_diagnostics();
+                self.notify("Executando diagnóstico MonsServer...");
+                self.dirty = true;
+            }
+            Target::MonsServerUnlink => {
+                self.monsserver.unlink();
+                self.notify("Dispositivo desvinculado (histórico local preservado)");
+                self.dirty = true;
             }
             Target::AttributionText => {}
             Target::WeatherQuery => self.open_keyboard(TextField::Location),
@@ -5751,6 +6099,16 @@ impl State {
                         self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
                         return vec![];
                     }
+                    23 => {
+                        self.subpage = Some(Subpage::MonsServerSync);
+                        self.focus = Target::MonsServerToggle;
+                        self.scroll = 0.;
+                        self.panel_started = (!self.preferences.reduced_motion).then(Instant::now);
+                        if self.monsserver.is_paired() {
+                            self.monsserver.request_devices();
+                        }
+                        return vec![];
+                    }
                     4 => {
                         self.subpage = Some(Subpage::Language);
                         self.focus = Target::Choice(self.preferences.language.index());
@@ -5789,6 +6147,15 @@ impl State {
                         self.screen_off_busy = true;
                         self.dirty = true;
                         return vec![Effect::ScreenOffTimer(Some(next))];
+                    }
+                    SCREEN_OFF_CANCEL_SETTING => {
+                        if self.screen_off_busy {
+                            return vec![];
+                        }
+                        self.screen_off_busy = true;
+                        self.focus = Target::Setting(SCREEN_OFF_SETTING);
+                        self.dirty = true;
+                        return vec![Effect::ScreenOffTimer(Some(0))];
                     }
                     ENERGY_SAVING_SETTING => {
                         if self.energy_saving_busy {
@@ -6001,6 +6368,7 @@ impl State {
                         return vec![];
                     }
                     Some(Subpage::IptvSearchSettings) => return vec![],
+                    Some(Subpage::MonsServerSync) => return vec![],
                     None => return vec![],
                 }
                 self.close_subpage();

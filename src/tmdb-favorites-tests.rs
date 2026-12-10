@@ -54,7 +54,7 @@ fn quick_green_opens_favourites_and_long_green_stars_the_focused_title() {
     // A quick press now opens the favourites on the first starred title; another closes them.
     assert!(state.green_release(false).is_empty());
     assert!(matches!(state.overlay, Some(Overlay::TmdbFavorites { .. })));
-    assert_eq!(state.focus, Target::FavoriteCard(1, 0));
+    assert_eq!(state.focus, Target::FavoriteCard(3, 0));
     state.green_release(false);
     assert!(state.overlay.is_none());
 }
@@ -66,7 +66,7 @@ fn starred_movie_opens_its_banner_and_back_leaves_it() {
     state.overlay = Some(Overlay::TmdbFavorites {
         restore: Target::Nav(0),
     });
-    state.focus = Target::FavoriteCard(1, 0);
+    state.focus = Target::FavoriteCard(3, 0);
     assert!(state.activate().is_empty());
     assert!(state.overlay.is_none());
     assert_eq!(state.focus, Target::TmdbMoviePlay);
@@ -81,7 +81,7 @@ fn starred_movie_opens_its_banner_and_back_leaves_it() {
     assert!(state.tmdb_movie_card.is_none());
     // Back returns to the favourites overlay on the same title; another Back closes it.
     assert!(matches!(state.overlay, Some(Overlay::TmdbFavorites { .. })));
-    assert_eq!(state.focus, Target::FavoriteCard(1, 0));
+    assert_eq!(state.focus, Target::FavoriteCard(3, 0));
     assert!(state.back().is_empty());
     assert!(state.overlay.is_none());
     assert_eq!(state.focus, Target::Nav(0));
