@@ -233,6 +233,21 @@ impl Default for MonsServerClient {
     }
 }
 
+fn is_live_channel_entry(title: &str, media_type: &str, duration: f64, is_episode: bool) -> bool {
+    let mt = media_type.trim().to_ascii_lowercase();
+    if mt == "live" || mt == "channel" || mt == "tv_live" {
+        return true;
+    }
+    let tl = title.trim().to_ascii_lowercase();
+    if tl == "canal ao vivo" || tl.starts_with("canal ao vivo") {
+        return true;
+    }
+    if !is_episode && duration <= 0.0 {
+        return true;
+    }
+    false
+}
+
 impl MonsServerClient {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
@@ -354,6 +369,9 @@ impl MonsServerClient {
         let mut added = false;
         for w in store.watched.iter().take(40) {
             if w.position < 5.0 || w.watched_at == 0 {
+                continue;
+            }
+            if is_live_channel_entry(&w.title, "", w.duration, w.episode.is_some()) {
                 continue;
             }
             let (media_type, content_key, xtream_id, series_id, episode_id, season, episode) =
@@ -689,8 +707,18 @@ impl MonsServerClient {
 
 pub fn merge_remote_progress(store: &mut IptvStore, rows: &[RemoteProgressRow]) -> usize {
     let mut changes = 0;
+    let before_len = store.watched.len();
+    store
+        .watched
+        .retain(|w| !is_live_channel_entry(&w.title, "", w.duration, w.episode.is_some()));
+    if store.watched.len() != before_len {
+        changes += before_len - store.watched.len();
+    }
     for r in rows {
         let is_ep = r.media_type == "episode";
+        if is_live_channel_entry(&r.title, &r.media_type, r.duration_sec, is_ep) {
+            continue;
+        }
         let target_id = if is_ep { &r.episode_id } else { &r.xtream_id };
         if target_id.is_empty() {
             continue;

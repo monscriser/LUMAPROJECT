@@ -486,14 +486,17 @@ fn fetch_category_catalog(
     let mut items = Vec::new();
     match category {
         WallpaperCategory::Apple => {
-            if let Ok(mut mac) = fetch_github_dir(
-                agent,
-                "LAYTAT/macOS-Wallpapers",
-                "",
-                "macOS Wallpapers",
-                WallpaperCategory::Apple,
-            ) {
-                items.append(&mut mac);
+            if let Ok(mut wh) = fetch_wallhaven(agent, "macos", WallpaperCategory::Apple) {
+                items.append(&mut wh);
+            }
+            if items.len() < 12
+                && let Ok(mut wh2) = fetch_wallhaven(agent, "apple", WallpaperCategory::Apple)
+            {
+                for item in wh2 {
+                    if !items.iter().any(|existing| existing.id == item.id) {
+                        items.push(item);
+                    }
+                }
             }
         }
         WallpaperCategory::Nature | WallpaperCategory::Cities | WallpaperCategory::Space => {

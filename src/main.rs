@@ -2001,20 +2001,23 @@ fn run() -> Result<(), String> {
                         back_button.cancel();
                         pending = state.return_home();
                         pointer_motion.reset();
+                        let already_foreground = visible && focused;
                         // A staged Home must come forward itself. If it does not, its
                         // registration would leave the Home key dead: check below.
                         if end_registration.is_some() {
-                            foreground.relaunched(Instant::now(), focused && visible);
+                            foreground.relaunched(Instant::now(), already_foreground);
                         }
-                        // SAFETY: the window outlives the event loop.
-                        unsafe {
-                            sdl2::sys::SDL_RestoreWindow(window.raw());
-                            sdl2::sys::SDL_ShowWindow(window.raw());
-                            sdl2::sys::SDL_RaiseWindow(window.raw());
+                        if !already_foreground {
+                            // SAFETY: the window outlives the event loop.
+                            unsafe {
+                                sdl2::sys::SDL_RestoreWindow(window.raw());
+                                sdl2::sys::SDL_ShowWindow(window.raw());
+                                sdl2::sys::SDL_RaiseWindow(window.raw());
+                            }
+                            visible = true;
+                            pending.push(Effect::Refresh);
                         }
-                        visible = true;
                         state.dirty = true;
-                        pending.push(Effect::Refresh);
                     } else if code == 2 {
                         running = false;
                     }

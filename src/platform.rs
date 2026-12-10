@@ -704,23 +704,56 @@ fn read_energy_saving() -> Result<bool, String> {
         .ok_or_else(|| "The TV did not return its Energy Saving".to_owned())
 }
 
-/// Read or change the TV's Soneca (`time` > `sleepTimer`): the TV turns itself off after that many
-/// minutes. Zero is sent as `off`, the TV's own value for no timer.
+/// Read or change the TV's native Soneca (Sleep Timer) via LG's `tvReservationAgent/timer/sleep`
+/// (with `settingsservice` mirrored as fallback). Zero turns the TV's sleep timer off.
 fn screen_off_timer(minutes: Option<u32>) -> Result<u32, String> {
+    fn parse_u32_field(val: Option<&Value>) -> u32 {
+        match val {
+            Some(Value::Number(n)) => n.as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
+            Some(Value::String(s)) => s.trim().parse::<u32>().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     match minutes {
         Some(minutes) => {
+            let min_str = minutes.to_string();
+            let native = call(
+                "luna://com.webos.service.tvReservationAgent/timer/sleep/add",
+                json!({"sleepTimeMinute": min_str}),
+            );
             let value = if minutes == 0 {
                 "off".to_owned()
             } else {
-                minutes.to_string()
+                min_str
             };
-            call(
+            let legacy = call(
                 "luna://com.webos.settingsservice/setSystemSettings",
                 json!({"category":"time", "settings":{"sleepTimer": value}}),
-            )?;
-            Ok(minutes)
+            );
+            if native.is_ok() || legacy.is_ok() {
+                Ok(minutes)
+            } else {
+                Err(native
+                    .err()
+                    .or_else(|| legacy.err())
+                    .unwrap_or_else(|| "Failed to update sleep timer".to_owned()))
+            }
         }
         None => {
+            if let Ok(current) = call(
+                "luna://com.webos.service.tvReservationAgent/timer/sleep/getRemainTime",
+                json!({}),
+            ) {
+                let mins = parse_u32_field(current.get("sleepTimeMinute"));
+                let secs = parse_u32_field(current.get("sleepTimeSecond"));
+                let total = if mins > 0 || secs > 0 {
+                    mins.saturating_add(u32::from(secs > 0)).max(1)
+                } else {
+                    0
+                };
+                return Ok(total);
+            }
             let current = call(
                 "luna://com.webos.settingsservice/getSystemSettings",
                 json!({"category":"time", "keys":["sleepTimer"]}),

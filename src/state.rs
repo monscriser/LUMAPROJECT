@@ -4508,6 +4508,170 @@ impl State {
                 self.focus(self.first_content(), controls);
                 return vec![];
             }
+            // Explicit grid & tab navigation inside OnlineWallpapers so scrolling up/down
+            // never gets blocked by the y < 150 header filter or clipped off-screen cards.
+            if self.page == Page::Settings && self.subpage == Some(Subpage::OnlineWallpapers) {
+                let count = match self.online_wp_tab {
+                    crate::online_wallpapers::GalleryTab::Explore => {
+                        self.online_wp_items.len().min(12)
+                    }
+                    crate::online_wallpapers::GalleryTab::MyWallpapers => {
+                        self.online_wp_saved.len().min(12)
+                    }
+                };
+                match self.focus {
+                    Target::OnlineWallpaperCard(index) => {
+                        let next_target = match direction {
+                            Direction::Left => {
+                                if index % 3 > 0 {
+                                    Some(Target::OnlineWallpaperCard(index - 1))
+                                } else {
+                                    self.close_subpage();
+                                    return vec![];
+                                }
+                            }
+                            Direction::Right => {
+                                if index % 3 < 2 && index + 1 < count {
+                                    Some(Target::OnlineWallpaperCard(index + 1))
+                                } else {
+                                    None
+                                }
+                            }
+                            Direction::Down => {
+                                if index + 3 < count {
+                                    Some(Target::OnlineWallpaperCard(index + 3))
+                                } else if count > 0 && (index / 3) < ((count - 1) / 3) {
+                                    Some(Target::OnlineWallpaperCard(count - 1))
+                                } else {
+                                    None
+                                }
+                            }
+                            Direction::Up => {
+                                if index >= 3 {
+                                    Some(Target::OnlineWallpaperCard(index - 3))
+                                } else {
+                                    self.scroll = 0.;
+                                    Some(match self.online_wp_tab {
+                                        crate::online_wallpapers::GalleryTab::Explore => {
+                                            let cat_idx =
+                                                crate::online_wallpapers::WallpaperCategory::ALL
+                                                    .iter()
+                                                    .position(|c| *c == self.online_wp_category)
+                                                    .unwrap_or(0);
+                                            Target::WallpaperCategory(cat_idx)
+                                        }
+                                        crate::online_wallpapers::GalleryTab::MyWallpapers => {
+                                            Target::WallpaperGalleryTab(1)
+                                        }
+                                    })
+                                }
+                            }
+                        };
+                        if let Some(target) = next_target {
+                            if let Target::OnlineWallpaperCard(next_idx) = target {
+                                let row = next_idx / 3;
+                                self.scroll = if row <= 1 {
+                                    0.
+                                } else {
+                                    (row - 1) as f32 * 222.
+                                };
+                            }
+                            self.focus = target;
+                            self.dirty = true;
+                        }
+                        return vec![];
+                    }
+                    Target::WallpaperCategory(idx) => {
+                        let total = crate::online_wallpapers::WallpaperCategory::ALL.len();
+                        match direction {
+                            Direction::Left => {
+                                if idx > 0 {
+                                    self.focus = Target::WallpaperCategory(idx - 1);
+                                } else {
+                                    self.close_subpage();
+                                }
+                            }
+                            Direction::Right => {
+                                if idx + 1 < total {
+                                    self.focus = Target::WallpaperCategory(idx + 1);
+                                }
+                            }
+                            Direction::Up => {
+                                self.scroll = 0.;
+                                self.focus = Target::WallpaperGalleryTab(0);
+                            }
+                            Direction::Down => {
+                                if count > 0 {
+                                    self.scroll = 0.;
+                                    self.focus = Target::OnlineWallpaperCard(0);
+                                }
+                            }
+                        }
+                        self.dirty = true;
+                        return vec![];
+                    }
+                    Target::WallpaperGalleryTab(idx) => {
+                        match direction {
+                            Direction::Left => {
+                                if idx > 0 {
+                                    self.focus = Target::WallpaperGalleryTab(0);
+                                } else {
+                                    self.close_subpage();
+                                }
+                            }
+                            Direction::Right => {
+                                if idx == 0 {
+                                    self.focus = Target::WallpaperGalleryTab(1);
+                                } else {
+                                    self.focus = Target::RestoreDefaultWallpaper;
+                                }
+                            }
+                            Direction::Up => {}
+                            Direction::Down => {
+                                self.scroll = 0.;
+                                if self.online_wp_tab
+                                    == crate::online_wallpapers::GalleryTab::Explore
+                                {
+                                    let cat_idx = crate::online_wallpapers::WallpaperCategory::ALL
+                                        .iter()
+                                        .position(|c| *c == self.online_wp_category)
+                                        .unwrap_or(0);
+                                    self.focus = Target::WallpaperCategory(cat_idx);
+                                } else if count > 0 {
+                                    self.focus = Target::OnlineWallpaperCard(0);
+                                }
+                            }
+                        }
+                        self.dirty = true;
+                        return vec![];
+                    }
+                    Target::RestoreDefaultWallpaper => {
+                        match direction {
+                            Direction::Left => {
+                                self.focus = Target::WallpaperGalleryTab(1);
+                            }
+                            Direction::Down => {
+                                self.scroll = 0.;
+                                if self.online_wp_tab
+                                    == crate::online_wallpapers::GalleryTab::Explore
+                                {
+                                    let cat_idx = crate::online_wallpapers::WallpaperCategory::ALL
+                                        .iter()
+                                        .position(|c| *c == self.online_wp_category)
+                                        .unwrap_or(0);
+                                    self.focus = Target::WallpaperCategory(cat_idx);
+                                } else if count > 0 {
+                                    self.focus = Target::OnlineWallpaperCard(0);
+                                }
+                            }
+                            Direction::Right | Direction::Up => {}
+                        }
+                        self.dirty = true;
+                        return vec![];
+                    }
+                    _ => {}
+                }
+            }
             if self.page == Page::Settings
                 && matches!(direction, Direction::Left)
                 && !matches!(
