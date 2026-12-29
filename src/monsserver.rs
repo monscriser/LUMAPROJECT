@@ -9,7 +9,7 @@ use crate::iptv_store::{IptvStore, SeriesEpisode, Watched};
 use crate::model::TmdbFavorite;
 use crate::state::TmdbCardMediaType;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -484,12 +484,7 @@ impl MonsServerClient {
         let url = normalize_url(&self.persisted.server_url);
         let token = self.persisted.device_token.clone();
         thread::spawn(move || {
-            let res = http_json(
-                "POST",
-                &format!("{url}/v1/auth/pair/create"),
-                Some(&token),
-                Some(json!({})),
-            );
+            let res = http_json("POST", &format!("{url}/v1/auth/pair/create"), Some(&token), Some(json!({})));
             let msg = match res {
                 Ok(v) => v
                     .get("code")
@@ -550,13 +545,9 @@ impl MonsServerClient {
                             Ok(d) => format!(
                                 "MonsServer OK ({ms} ms) · {} dispositivos · {} progressos · {} listas · rev #{} · {} pendentes",
                                 d.get("linked_devices").and_then(Value::as_u64).unwrap_or(0),
-                                d.get("progress_records")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or(0),
+                                d.get("progress_records").and_then(Value::as_u64).unwrap_or(0),
                                 d.get("list_records").and_then(Value::as_u64).unwrap_or(0),
-                                d.get("server_revision")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or(0),
+                                d.get("server_revision").and_then(Value::as_u64).unwrap_or(0),
                                 pending
                             ),
                             Err(e) => format!("Health OK ({ms} ms), auth falhou: {e}"),
@@ -625,8 +616,7 @@ impl MonsServerClient {
                     self.next_retry_ms = 0;
                     self.persisted.last_error.clear();
                     self.persisted.last_sync_ms = now_ms();
-                    self.persisted.last_revision =
-                        self.persisted.last_revision.max(server_revision);
+                    self.persisted.last_revision = self.persisted.last_revision.max(server_revision);
                     self.persisted.pending_events.clear();
                     self.persisted.pending_lists.clear();
                     for row in &progress {
@@ -723,10 +713,9 @@ pub fn merge_remote_progress(store: &mut IptvStore, rows: &[RemoteProgressRow]) 
         if target_id.is_empty() {
             continue;
         }
-        let existing_idx = store
-            .watched
-            .iter()
-            .position(|w| w.id == *target_id && w.episode.is_some() == is_ep);
+        let existing_idx = store.watched.iter().position(|w| {
+            w.id == *target_id && w.episode.is_some() == is_ep
+        });
         if let Some(idx) = existing_idx
             && store.watched[idx].watched_at > r.updated_at
             && r.updated_at > 0
@@ -751,16 +740,8 @@ pub fn merge_remote_progress(store: &mut IptvStore, rows: &[RemoteProgressRow]) 
                     extension: (!r.extension.is_empty()).then(|| r.extension.clone()),
                     episode: Some(SeriesEpisode {
                         series_id: r.series_id.clone(),
-                        season: if r.next_season > 0 {
-                            r.next_season
-                        } else {
-                            r.season
-                        },
-                        number: if r.next_episode > 0 {
-                            r.next_episode
-                        } else {
-                            r.episode + 1
-                        },
+                        season: if r.next_season > 0 { r.next_season } else { r.season },
+                        number: if r.next_episode > 0 { r.next_episode } else { r.episode + 1 },
                     }),
                     position: 1.0,
                     duration: r.duration_sec,
@@ -801,9 +782,7 @@ pub fn merge_remote_progress(store: &mut IptvStore, rows: &[RemoteProgressRow]) 
         }
     }
     if changes > 0 {
-        store
-            .watched
-            .sort_by(|a, b| b.watched_at.cmp(&a.watched_at));
+        store.watched.sort_by(|a, b| b.watched_at.cmp(&a.watched_at));
     }
     changes
 }
@@ -874,12 +853,7 @@ fn run_sync_http(
     let mut pushed = 0usize;
     if !events.is_empty() || !lists.is_empty() {
         let body = json!({ "events": events, "list_changes": lists });
-        match http_json(
-            "POST",
-            &format!("{url}/v1/sync/push"),
-            Some(token),
-            Some(body),
-        ) {
+        match http_json("POST", &format!("{url}/v1/sync/push"), Some(token), Some(body)) {
             Ok(v) => pushed = v.get("accepted").and_then(Value::as_u64).unwrap_or(0) as usize,
             Err(e) => return SyncReply::Error(e),
         }
@@ -953,7 +927,10 @@ fn run_sync_http(
 }
 
 fn str_field(v: &Value, key: &str) -> String {
-    v.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn http_json(

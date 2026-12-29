@@ -53,7 +53,7 @@ function openDetail(item) {
         seasonsBox.hidden = true;
         // resume label
         var prog = loadProgress()['m:' + item.stream_id];
-        setText('vod-play-label', (prog && prog.pos > 30) ? 'Resume' : 'Play');
+        setText('vod-play-label', (prog && prog.pos > 5) ? 'Resume' : 'Play');
         lazyFetchVodInfo(item);
     }
     focusZone('detail');
@@ -207,17 +207,34 @@ function loadSeries(item) {
                 }
             } catch (e) {}
             if (detailItem !== item) return;
+            if (!item.name && !item.title && data && data.info) {
+                var seriesMeta = data.info;
+                item.name = seriesMeta.name || seriesMeta.title || '';
+                if (item.name) setText('vod-detail-title', item.name);
+                if (seriesMeta.plot) setText('vod-detail-plot', seriesMeta.plot);
+                var seriesArt = posterOf(seriesMeta);
+                if (seriesArt && /^https?:\/\//i.test(seriesArt)) {
+                    item.cover = seriesArt;
+                    document.getElementById('vod-detail-poster').src = seriesArt;
+                    document.getElementById('vod-detail-backdrop').style.backgroundImage = 'url(' + JSON.stringify(seriesArt) + ')';
+                }
+            }
             var eps = data && data.episodes;
             if (!eps) { list.innerHTML = '<div class="vod-ep-loading">No episodes found.</div>'; return; }
             seasonsData = eps;
-            var seasons = Object.keys(eps).sort(function (a, b) { return (+a) - (+b); });
+            var seasons = Object.keys(eps).filter(function (sn) {
+                return Array.isArray(eps[sn]) && eps[sn].length;
+            }).sort(function (a, b) {
+                return seasonNumber(a) - seasonNumber(b) || a.localeCompare(b);
+            });
             tabs.innerHTML = '';
             seasons.forEach(function (sn, i) {
                 var t = document.createElement('button');
                 t.className = 'vod-season-tab' + (i === 0 ? ' active' : '');
-                t.textContent = 'S' + sn;
+                t.textContent = isFinite(seasonNumber(sn)) ? 'T' + seasonNumber(sn) : sn;
+                t.title = isFinite(seasonNumber(sn)) ? 'Temporada ' + seasonNumber(sn) : sn;
                 t.dataset.season = sn;
-                t.addEventListener('click', function () { selectSeason(sn); });
+                t.addEventListener('click', function () { detailFocus = detailItems().indexOf(t); selectSeason(sn); });
                 tabs.appendChild(t);
             });
             if (seasons.length) selectSeason(seasons[0]);
@@ -229,10 +246,13 @@ function loadSeries(item) {
 /* The season's episodes in a form the PLAYER can use, so "Next episode"
    there needs no API call and works even if the panel is slow or down by
    the time an episode ends. Kept slim — this rides in localStorage. */
-var PLAYLIST_CAP = 120;
+function seasonNumber(value) {
+    var match = String(value).match(/\d+/);
+    return match ? Number(match[0]) : Infinity;
+}
 
 function buildPlaylist(eps) {
-    return eps.slice(0, PLAYLIST_CAP).map(function (ep) {
+    return eps.slice().sort(function (a, b) { return Number(a.episode_num) - Number(b.episode_num); }).map(function (ep) {
         var num = ep.episode_num != null ? ep.episode_num : '';
         return {
             id:    ep.id,
@@ -262,7 +282,7 @@ function selectSeason(sn) {
             '<span class="vod-ep-num">' + escHtml(item.num) + '</span>' +
             '<span class="vod-ep-name">' + escHtml(item.title) + '</span>' +
             '<span class="vod-ep-play">▶</span>';
-        row.addEventListener('click', function () { playEpisode(playlist, idx, sn, seriesName); });
+        row.addEventListener('click', function () { playEpisode(playlist, idx, isFinite(seasonNumber(sn)) ? String(seasonNumber(sn)) : sn, seriesName); });
         list.appendChild(row);
     });
     paintDetailFocus();
@@ -273,7 +293,9 @@ function selectSeason(sn) {
 function playEpisode(playlist, idx, season, seriesName) {
     var item = playlist[idx];
     if (!item) return;
+    var saved = loadProgress()['e:' + item.id];
     var meta = {
+        resume: saved && saved.pos || 0,
         type: 'episode', id: item.id, ext: item.ext,
         name: (seriesName ? seriesName + ' · ' : '') + item.title,
         icon: posterOf(detailItem || {}),
@@ -317,6 +339,10 @@ function playEpisode(playlist, idx, season, seriesName) {
    Observed in the wild as two tokens minted 9ms apart, the stored one later
    than the one in the url. */
 var _navigating = false;
+window.addEventListener('pageshow', function (event) {
+    _navigating = false;
+    if (event.persisted && window.refreshPersonalRails) refreshPersonalRails();
+});
 
 function playItem(meta) {
     if (_navigating) return;
@@ -400,7 +426,7 @@ function startMovie(item) {
         return {
             type: 'movie', id: item.stream_id, ext: item.container_extension || 'mp4',
             name: titleOf(item), icon: posterOf(item),
-            resume: (prog && prog.pos > 30) ? prog.pos : 0,
+            resume: (prog && prog.pos > 5) ? prog.pos : 0,
             subs: subs,
             search_name: titleOf(item),
             year: item._year || yearOf(item) || '',
@@ -494,7 +520,7 @@ function resumeEpisode(entry, build) {
                 playlist: playlist,
                 playlist_index: idx,
                 search_name: seriesName,
-                season: season
+                season: isFinite(seasonNumber(season)) ? String(seasonNumber(season)) : season
             });
         })
         .catch(function () { go(EMPTY_SUBS); });

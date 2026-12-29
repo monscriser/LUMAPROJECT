@@ -11,9 +11,10 @@ fn custom(index: u32) -> Wallpaper {
 }
 
 #[test]
-fn midnight_is_the_only_bundled_wallpaper_and_removed_selections_migrate() {
-    assert_eq!(BACKGROUNDS, [("midnight", "Midnight")]);
-    assert_eq!(Preferences::default().background, "midnight");
+fn theme_wallpapers_include_midnight_and_removed_selections_migrate() {
+    assert!(BACKGROUNDS.contains(&("midnight", "Midnight")));
+    for theme in crate::model::THEMES { assert!(BACKGROUNDS.contains(&theme)); }
+    assert_eq!(Preferences::default().background, "geada");
     for removed in [
         "dunes",
         "forest",
@@ -26,17 +27,17 @@ fn midnight_is_the_only_bundled_wallpaper_and_removed_selections_migrate() {
     ] {
         let mut preferences: Preferences = serde_json::from_value(serde_json::json!({
             "background": removed, "show_seconds": true,
-            "deleted_backgrounds": ["midnight", removed]
+            "deleted_backgrounds": ["geada", removed]
         }))
         .unwrap();
         preferences.sanitize();
-        assert_eq!(preferences.background, "midnight", "{removed}");
+        assert_eq!(preferences.background, "geada", "{removed}");
         assert!(preferences.show_seconds);
         assert!(preferences.deleted_backgrounds.is_empty());
     }
     let uploaded = custom(1);
     let mut preferences: Preferences = serde_json::from_value(serde_json::json!({
-        "background": uploaded.id, "wallpaper_cycle": true
+        "home_theme": "mare", "background": uploaded.id, "wallpaper_cycle": true
     }))
     .unwrap();
     preferences.sanitize();

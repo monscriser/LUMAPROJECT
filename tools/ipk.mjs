@@ -80,10 +80,10 @@ export function normalizeAndVerifyPackage(bytes, manifest) {
       (file) =>
         file.type !== '5' &&
         /\/assets\/(?:wallpapers|thumbnails)\//.test(file.name) &&
-        !/^midnight(?:-plain)?(?:@2x)?\.(?:jpg|glass\.png)$/.test(file.name.split('/').at(-1)),
+        !/^(?:midnight|mare|geada|estacao|horizonte|pulso|brasa|florada|coral)(?:-plain)?(?:@2x)?\.(?:jpg|glass\.png)$/.test(file.name.split('/').at(-1)),
     )
   )
-    throw new Error('The IPK must only bundle Midnight wallpaper assets.');
+    throw new Error('The IPK must only bundle supported wallpaper assets.');
   const vectorManifest = owned.find((file) => file.name.endsWith('/assets/vector-artwork.json'));
   const vectorAssets = vectorManifest && JSON.parse(vectorManifest.data.toString());
   if (
@@ -120,6 +120,52 @@ export function normalizeAndVerifyPackage(bytes, manifest) {
     'assets/wallpapers/midnight.glass.png',
     'assets/wallpapers/midnight-plain.glass.png',
     'assets/thumbnails/midnight.jpg',
+    'assets/pulso-hero.jpg',
+    'assets/brasa-hero.jpg',
+    'assets/florada-hero.jpg',
+    'assets/coral-hero.jpg',
+    'assets/pulso-shade.png',
+    'assets/horizonte-shade.png',
+    'assets/wallpapers/mare.jpg',
+    'assets/wallpapers/geada.jpg',
+    'assets/wallpapers/estacao.jpg',
+    'assets/wallpapers/pulso.jpg',
+    'assets/wallpapers/brasa.jpg',
+    'assets/wallpapers/florada.jpg',
+    'assets/wallpapers/coral.jpg',
+    'assets/wallpapers/horizonte.jpg',
+    'assets/wallpapers/mare-plain.jpg',
+    'assets/wallpapers/geada-plain.jpg',
+    'assets/wallpapers/estacao-plain.jpg',
+    'assets/wallpapers/pulso-plain.jpg',
+    'assets/wallpapers/brasa-plain.jpg',
+    'assets/wallpapers/florada-plain.jpg',
+    'assets/wallpapers/coral-plain.jpg',
+    'assets/wallpapers/horizonte-plain.jpg',
+    'assets/wallpapers/mare.glass.png',
+    'assets/wallpapers/geada.glass.png',
+    'assets/wallpapers/estacao.glass.png',
+    'assets/wallpapers/pulso.glass.png',
+    'assets/wallpapers/brasa.glass.png',
+    'assets/wallpapers/florada.glass.png',
+    'assets/wallpapers/coral.glass.png',
+    'assets/wallpapers/horizonte.glass.png',
+    'assets/wallpapers/mare-plain.glass.png',
+    'assets/wallpapers/geada-plain.glass.png',
+    'assets/wallpapers/estacao-plain.glass.png',
+    'assets/wallpapers/pulso-plain.glass.png',
+    'assets/wallpapers/brasa-plain.glass.png',
+    'assets/wallpapers/florada-plain.glass.png',
+    'assets/wallpapers/coral-plain.glass.png',
+    'assets/wallpapers/horizonte-plain.glass.png',
+    'assets/thumbnails/mare.jpg',
+    'assets/thumbnails/geada.jpg',
+    'assets/thumbnails/estacao.jpg',
+    'assets/thumbnails/pulso.jpg',
+    'assets/thumbnails/brasa.jpg',
+    'assets/thumbnails/florada.jpg',
+    'assets/thumbnails/coral.jpg',
+    'assets/thumbnails/horizonte.jpg',
     ...vectorAssets.assets.map((name) => {
       if (typeof name !== 'string' || !/^(logos|ui-icons)\/[a-z0-9-]+\.lvec$/.test(name))
         throw new Error('Invalid packaged vector asset path.');

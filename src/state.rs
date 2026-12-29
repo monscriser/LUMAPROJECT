@@ -13,9 +13,11 @@ pub const WIDGETS_SECTION: usize = 2;
 pub const SYSTEM_SECTION: usize = 3;
 pub const APPS_SECTION: usize = 4;
 pub const INPUTS_SECTION: usize = 5;
-pub const SECTION_COUNT: usize = 6;
+pub const THEMES_SECTION: usize = 6;
+pub const SECTION_COUNT: usize = 7;
 pub const SETTINGS_ORDER: [usize; SECTION_COUNT] = [
     0,
+    THEMES_SECTION,
     APPS_SECTION,
     INPUTS_SECTION,
     1,
@@ -52,11 +54,12 @@ pub const DRAWER_NAME_HEIGHT: f32 = 28.;
 /// Automatic inventory retries before the error shows: with the 6.5 s Luna timeout about 50 s.
 pub const INVENTORY_RETRIES: u32 = 5;
 pub const INVENTORY_RETRY_DELAY: Duration = Duration::from_secs(2);
-pub const HOME_STRIP_LEFT: f32 = 84.;
-// Six favourites in full inside the glass card, which keeps 24 px around them.
-pub const HOME_STRIP_RIGHT: f32 = 1836.;
-pub const HOME_TILE_WIDTH: f32 = 270.;
-pub const HOME_TILE_PITCH: f32 = 296.4;
+pub const HOME_STRIP_LEFT: f32 = 96.;
+#[cfg(test)]
+pub const HOME_STRIP_RIGHT: f32 =
+    HOME_STRIP_LEFT + (HOME_DOCK_SLOTS - 1) as f32 * HOME_TILE_PITCH + HOME_TILE_WIDTH;
+pub const HOME_TILE_WIDTH: f32 = 218.;
+pub const HOME_TILE_PITCH: f32 = 242.;
 pub const HOME_DOCK_SLOTS: usize = 6;
 pub const HOME_DOCK_PADDING: f32 = 24.;
 pub const BACKGROUND_FADE: f32 = 0.4;
@@ -125,6 +128,14 @@ pub enum Target {
     MarketSymbol(HomeWidget),
     MarketCurrency,
     Nav(usize),
+    CinemaHome,
+    CinemaHero,
+    CinemaLive,
+    CinemaRecent(usize),
+    Theme(usize),
+    HomeApps,
+    HomeRecents,
+    HomeFavorites,
     InputsMenu,
     SettingsMenu,
     LumaSettings,
@@ -372,6 +383,7 @@ pub enum Effect {
     /// Refresh apps: read the inventory and every app icon again.
     Reload,
     Launch(String),
+    ResumeApp(String),
     Uninstall(String),
     DeleteWallpaper(String),
     /// Uploads from before the subtle gradient get their variant in the background.
@@ -391,8 +403,8 @@ pub enum Effect {
     /// Read (`None`) or set the TV's automatic screen-off delay in minutes.
     ScreenOffTimer(Option<u32>),
     EnergySaving {
-        enabled: bool,
-        restore_mode: Option<String>,
+        level: u8,
+        backup: Option<crate::model::DimmerBackup>,
     },
     /// Read the TV's Energy Saving, so the pill shows what the TV is doing now.
     EnergySavingRead,
@@ -476,9 +488,6 @@ fn random_favourite(favourites: &[String]) -> Option<String> {
     favourites.get(nanos % favourites.len()).cloned()
 }
 
-/// Request ids above this are availability checks for TMDB titles, not user searches.
-const TMDB_IPTV_CHECK_BASE: u64 = 1 << 48;
-
 fn iptv_search_config(preferences: &Preferences) -> crate::iptv_search::IptvSearchConfig {
     crate::iptv_search::IptvSearchConfig {
         server_url: preferences.iptv_server_url.trim().to_owned(),
@@ -493,15 +502,16 @@ fn iptv_search_config(preferences: &Preferences) -> crate::iptv_search::IptvSear
 pub const USE_SYSTEM_KEYBOARD: bool = false;
 pub const TMDB_CARDS: usize = 4;
 /// How long a TMDB rail shows one window before it moves on to the next.
-pub const TMDB_ROTATE_EVERY: Duration = Duration::from_secs(20);
+pub const TMDB_ROTATE_EVERY: Duration = Duration::from_secs(60);
 
 /// One card of a TMDB rail, as it is drawn and as its title is searched on IPTV.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TmdbCard {
     pub title: String,
     pub year: String,
     pub rating: f32,
     /// The poster's texture key, when the poster path is one the client accepts.
+    #[serde(skip)]
     pub poster: Option<String>,
     /// TMDB ID for fetching details/seasons/episodes.
     pub tmdb_id: u32,
@@ -626,6 +636,11 @@ pub const KEYS: [&str; 40] = [
 ];
 
 pub struct State {
+    pub weekly: crate::cinema::Rotation,
+    pub recent_art: [crate::cinema::Artwork; 5],
+    pub cinema_art: crate::cinema::Artwork,
+    pub cinema_browse: bool,
+    pub cinema_offset: usize,
     pub widget_position_cell: usize,
     pub active_weather: HomeWidget,
     pub extra_weather: Vec<weather::Weather>,
@@ -641,6 +656,7 @@ pub struct State {
     pub tmdb_pool_next: [u32; 7],
     pub tmdb_pool_last: [u32; 7],
     tmdb_rotated_at: Instant,
+    tmdb_home_cache: Option<crate::tmdb_home_cache::HomeBannerCache>,
     pub tmdb_posters: crate::tmdb_images::PosterCache,
     /// TMDB detail view state: seasons for the selected series/anime.
     pub tmdb_detail_seasons: Vec<crate::tmdb::TmdbSeason>,
@@ -666,14 +682,9 @@ pub struct State {
     /// Counter for generating unique TMDB request IDs.
     tmdb_request_counter: u64,
     pub iptv_search_service: crate::iptv_search::IptvSearchService,
-    /// Series and movie keys of the TMDB rail titles that the IPTV account lists.
-    pub tmdb_iptv_titles: std::collections::HashSet<String>,
-    /// TMDB titles still waiting for an availability check, and the keys already queued.
-    pub tmdb_iptv_queue: std::collections::VecDeque<String>,
-    pub tmdb_iptv_queued: std::collections::HashSet<String>,
-    /// The account the availability checks were made against.
-    pub tmdb_iptv_config: Option<crate::iptv_search::IptvSearchConfig>,
-    pub tmdb_iptv_next_id: u64,
+    tmdb_iptv_titles: crate::iptv_search::CatalogTitles,
+    tmdb_iptv_config: Option<crate::iptv_search::IptvSearchConfig>,
+    tmdb_iptv_retry_at: Instant,
     pub iptv_search: IptvSearchState,
     pub novidades_service: crate::streaming_novidades::StreamingNovidadesService,
     pub novidades_releases: Vec<crate::streaming_novidades::StreamingRelease>,
@@ -795,6 +806,12 @@ impl State {
             tmdb_pool_next: [0; 7],
             tmdb_pool_last: [0; 7],
             tmdb_rotated_at: Instant::now(),
+            tmdb_home_cache: None,
+            weekly: Default::default(),
+            recent_art: Default::default(),
+            cinema_art: Default::default(),
+            cinema_browse: false,
+            cinema_offset: 0,
             tmdb_posters: Default::default(),
             tmdb_detail_seasons: Vec::new(),
             tmdb_detail_episodes: Vec::new(),
@@ -809,10 +826,8 @@ impl State {
             tmdb_request_counter: 0,
             iptv_search_service: crate::iptv_search::IptvSearchService::new(),
             tmdb_iptv_titles: Default::default(),
-            tmdb_iptv_queue: Default::default(),
-            tmdb_iptv_queued: Default::default(),
             tmdb_iptv_config: None,
-            tmdb_iptv_next_id: 0,
+            tmdb_iptv_retry_at: Instant::now() + Duration::from_secs(30),
             iptv_search: IptvSearchState::default(),
             novidades_service: crate::streaming_novidades::StreamingNovidadesService::new(),
             novidades_releases: Vec::new(),
@@ -910,58 +925,46 @@ impl State {
             .contains(&crate::iptv_search::series_match_key(title))
     }
 
-    /// Queues every loaded TMDB title for one availability check in the IPTV account. The worker
-    /// answers each title as a search, and a title counts only when the account lists it.
-    fn tmdb_iptv_pump(&mut self) {
-        if !self.tmdb_iptv_filter_active() {
-            return;
-        }
-        let config = iptv_search_config(&self.preferences);
-        if self.tmdb_iptv_config.as_ref() != Some(&config) {
-            self.tmdb_iptv_config = Some(config.clone());
-            self.tmdb_iptv_titles.clear();
-            self.tmdb_iptv_queue.clear();
-            self.tmdb_iptv_queued.clear();
-        }
-        for section in &self.tmdb_sections {
-            let titles: Vec<String> = match section {
-                TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Movies(response)) => response
-                    .results
-                    .iter()
-                    .filter(|movie| movie.poster_path.is_some())
-                    .map(|movie| movie.title.clone())
-                    .collect(),
-                TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Series(response)) => response
-                    .results
-                    .iter()
-                    .filter(|show| show.poster_path.is_some())
-                    .map(|show| show.name.clone())
-                    .collect(),
-                _ => continue,
-            };
-            for title in titles {
-                let key = crate::iptv_search::series_match_key(&title);
-                if key.chars().count() >= 2 && self.tmdb_iptv_queued.insert(key) {
-                    self.tmdb_iptv_queue.push_back(title);
-                }
+    fn sync_tmdb_catalog(&mut self, config: &crate::iptv_search::IptvSearchConfig) -> bool {
+        let mut changed = false;
+        let configured = !config.server_url.is_empty()
+            && !config.username.is_empty()
+            && !config.password.is_empty();
+        if self.tmdb_iptv_config.as_ref() != Some(config) {
+            let known_profile = self.tmdb_iptv_config.replace(config.clone()).is_some();
+            self.tmdb_iptv_titles = Default::default();
+            if known_profile && configured {
+                self.iptv_search_service.warm(config.clone());
+                self.tmdb_iptv_retry_at = Instant::now() + Duration::from_secs(30);
             }
+            changed = true;
         }
-        while let Some(title) = self.tmdb_iptv_queue.front().cloned() {
-            self.tmdb_iptv_next_id += 1;
-            let id = TMDB_IPTV_CHECK_BASE + self.tmdb_iptv_next_id;
-            if self
-                .iptv_search_service
-                .request(id, title, config.clone())
-                .is_err()
-            {
-                // The worker queue is full; the same title is tried again on the next frame.
-                break;
+        if let Some(titles) = self.iptv_search_service.titles(config) {
+            if !std::sync::Arc::ptr_eq(&self.tmdb_iptv_titles, &titles) {
+                self.tmdb_iptv_titles = titles;
+                changed = true;
             }
-            self.tmdb_iptv_queue.pop_front();
+        } else if configured && Instant::now() >= self.tmdb_iptv_retry_at {
+            self.iptv_search_service.warm(config.clone());
+            self.tmdb_iptv_retry_at = Instant::now() + Duration::from_secs(30);
         }
+        changed
     }
 
     pub fn tmdb_cards(&self, section: crate::tmdb::TmdbSection) -> Vec<TmdbCard> {
+        if let Some(cache) = &self.tmdb_home_cache
+            && !cache.cards(section).is_empty()
+        {
+            return cache.cards(section).to_vec();
+        }
+        self.live_tmdb_cards(section)
+    }
+
+    fn live_tmdb_cards(&self, section: crate::tmdb::TmdbSection) -> Vec<TmdbCard> {
+        self.tmdb_cards_at(section, self.tmdb_rotation)
+    }
+
+    fn tmdb_cards_at(&self, section: crate::tmdb::TmdbSection, rotation: usize) -> Vec<TmdbCard> {
         match &self.tmdb_sections[section.index()] {
             TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Movies(response)) => {
                 let media_type = match section {
@@ -977,11 +980,8 @@ impl State {
                             && (!available || self.tmdb_iptv_has(&movie.title))
                     })
                     .collect();
-                tmdb_window(
-                    &movies,
-                    self.tmdb_rotation,
-                    self.tmdb_shuffle_seed,
-                    |movie| TmdbCard {
+                tmdb_window(&movies, rotation, self.tmdb_shuffle_seed, |movie| {
+                    TmdbCard {
                         title: movie.title.clone(),
                         year: movie.release_date.get(..4).unwrap_or_default().to_owned(),
                         rating: movie.vote_average,
@@ -994,8 +994,8 @@ impl State {
                         poster_path: movie.poster_path.clone(),
                         backdrop_path: movie.backdrop_path.clone(),
                         overview: movie.overview.clone(),
-                    },
-                )
+                    }
+                })
             }
             TmdbSectionState::Loaded(crate::tmdb::TmdbItems::Series(response)) => {
                 let media_type = match section {
@@ -1011,21 +1011,19 @@ impl State {
                         show.poster_path.is_some() && (!available || self.tmdb_iptv_has(&show.name))
                     })
                     .collect();
-                tmdb_window(&shows, self.tmdb_rotation, self.tmdb_shuffle_seed, |show| {
-                    TmdbCard {
-                        title: show.name.clone(),
-                        year: show.first_air_date.get(..4).unwrap_or_default().to_owned(),
-                        rating: show.vote_average,
-                        poster: show
-                            .poster_path
-                            .as_deref()
-                            .and_then(crate::tmdb_images::key),
-                        tmdb_id: show.id,
-                        media_type,
-                        poster_path: show.poster_path.clone(),
-                        backdrop_path: show.backdrop_path.clone(),
-                        overview: show.overview.clone(),
-                    }
+                tmdb_window(&shows, rotation, self.tmdb_shuffle_seed, |show| TmdbCard {
+                    title: show.name.clone(),
+                    year: show.first_air_date.get(..4).unwrap_or_default().to_owned(),
+                    rating: show.vote_average,
+                    poster: show
+                        .poster_path
+                        .as_deref()
+                        .and_then(crate::tmdb_images::key),
+                    tmdb_id: show.id,
+                    media_type,
+                    poster_path: show.poster_path.clone(),
+                    backdrop_path: show.backdrop_path.clone(),
+                    overview: show.overview.clone(),
                 })
             }
             _ => Vec::new(),
@@ -1422,7 +1420,73 @@ impl State {
                 }
             }
         }
+        if self.preferences.home_theme == "brasa" && self.page == Page::Home && !self.cinema_browse
+        {
+            keys.extend(self.recent_art.iter().filter_map(|a| a.key.clone()));
+            keys.extend(self.iptv_recent_rows().iter().take(5).filter_map(|r| {
+                self.matched_movie(r)
+                    .and_then(|m| m.poster_key.clone())
+                    .or_else(|| r.icon.as_deref().and_then(crate::tmdb_images::key))
+            }));
+        }
+        if let Some(key) = self.cinema_image() {
+            keys.push(key);
+        }
+        if self.preferences.home_theme == "coral" {
+            if let Some(k) = self.weekly.queued_image() {
+                keys.push(k.clone());
+            }
+        } else if (self.movie_theme() || self.preferences.home_theme == "pulso")
+            && let Some(item) = self.weekly.current()
+            && let Some(key) = item.release.poster_key.clone()
+        {
+            keys.push(key);
+        }
         keys
+    }
+
+    pub fn set_tmdb_home_cache_dir(&mut self, dir: &std::path::Path) {
+        self.tmdb_home_cache = Some(crate::tmdb_home_cache::HomeBannerCache::new(
+            dir,
+            crate::tmdb_home_cache::context(&self.preferences),
+        ));
+    }
+
+    fn update_tmdb_home_cache(&mut self, now: Instant, visible: bool) -> bool {
+        let Some(mut cache) = self.tmdb_home_cache.take() else {
+            return false;
+        };
+        let mut changed = cache.set_context(crate::tmdb_home_cache::context(&self.preferences));
+        if visible && self.page == Page::Home && cache.sample_due(now) {
+            let live = std::array::from_fn(|index| {
+                let section = crate::tmdb::TmdbSection::ALL[index];
+                if self.preferences.has_widget(section.widget()) {
+                    self.live_tmdb_cards(section)
+                } else {
+                    Vec::new()
+                }
+            });
+            changed |= cache.update(live, self.tmdb_rails_can_move(visible));
+        }
+        self.tmdb_home_cache = Some(cache);
+        changed
+    }
+
+    pub fn next_tmdb_poster_keys(&self) -> Vec<String> {
+        if self.page != Page::Home || self.overlay.is_some() {
+            return Vec::new();
+        }
+        crate::tmdb::TmdbSection::ALL
+            .into_iter()
+            .filter(|section| {
+                let widget = section.widget();
+                self.preferences.has_widget(widget)
+                    && widget.media().is_none_or(|media| media == self.media)
+            })
+            .flat_map(|section| self.tmdb_cards_at(section, self.tmdb_rotation.wrapping_add(1)))
+            .filter_map(|card| card.poster)
+            .take(TMDB_CARDS)
+            .collect()
     }
 
     pub fn set_novidades_cache_dir(&mut self, dir: std::path::PathBuf) {
@@ -1617,6 +1681,7 @@ impl State {
         // 3. Re-cross releases against IPTV whenever IPTV profile changes or new releases arrive
         let current_opt = has_iptv.then(|| iptv_config.clone());
         if self.novidades_last_iptv != current_opt {
+            self.weekly.reset(&[]);
             self.novidades_last_iptv = current_opt.clone();
             if !has_iptv {
                 self.novidades_matched.clear();
@@ -1644,12 +1709,8 @@ impl State {
         changed
     }
 
-    /// Moves the TMDB rails on to their next window once TMDB_ROTATE_EVERY has passed on Home.
-    /// Rails hold still while Home is not on screen, an overlay or IPTV search is open, or a
-    /// card has focus, so OK always searches the title the player is looking at. The timer
-    /// restarts whenever they hold still.
-    pub fn rotate_tmdb_rails(&mut self, now: Instant, visible: bool) -> bool {
-        let rotating = visible
+    fn tmdb_rails_can_move(&self, visible: bool) -> bool {
+        visible
             && self.page == Page::Home
             && self.overlay.is_none()
             && !self.iptv_search.open
@@ -1660,8 +1721,15 @@ impl State {
                     | Target::TmdbDetail { .. }
                     | Target::TmdbSeason(_)
                     | Target::TmdbEpisode(_)
-            );
-        if !rotating {
+            )
+    }
+
+    /// Moves the TMDB rails on to their next window once TMDB_ROTATE_EVERY has passed on Home.
+    /// Rails hold still while Home is not on screen, an overlay or IPTV search is open, or a
+    /// card has focus, so OK always searches the title the player is looking at. The timer
+    /// restarts whenever they hold still.
+    pub fn rotate_tmdb_rails(&mut self, now: Instant, visible: bool) -> bool {
+        if !self.tmdb_rails_can_move(visible) {
             self.tmdb_rotated_at = now;
             return false;
         }
@@ -1796,6 +1864,7 @@ impl State {
         }
 
         changed |= self.rotate_tmdb_rails(now, visible);
+        changed |= self.update_tmdb_home_cache(now, visible);
 
         // Always retry TMDB requests if we have an API key, regardless of visible/page state.
         // This ensures cold boot recovery even when TV isn't fully "visible" yet.
@@ -1921,32 +1990,18 @@ impl State {
     pub fn iptv_search_tick(&mut self) -> bool {
         let config = iptv_search_config(&self.preferences);
         let mut changed = self.novidades_tick(&config);
-        self.tmdb_iptv_pump();
+        changed |= self.sync_tmdb_catalog(&config);
         while let Ok(reply) = self.iptv_search_service.try_recv() {
             if let Some(matched) = reply.matched_novidades {
                 self.novidades_cross_inflight = false;
                 if reply.config == config {
                     self.novidades_matched = matched;
+                    self.sync_banners();
                     let max_cat = self.novidades_categories().len().saturating_sub(1);
                     if self.novidades_category_idx > max_cat {
                         self.novidades_category_idx = 0;
                     }
                     self.novidades_scroll = 0;
-                    changed = true;
-                }
-                continue;
-            }
-            if reply.request_id > TMDB_IPTV_CHECK_BASE {
-                if reply.config == config {
-                    if let Ok(items) = &reply.result {
-                        let key = crate::iptv_search::series_match_key(&reply.query);
-                        if items
-                            .iter()
-                            .any(|item| crate::iptv_search::series_match_key(&item.title) == key)
-                        {
-                            self.tmdb_iptv_titles.insert(key);
-                        }
-                    }
                     changed = true;
                 }
                 continue;
@@ -2516,10 +2571,35 @@ impl State {
         pending
     }
 
+    /// Keep the selected dock tile on an external-app return if it is still on Home.
+    pub fn resume_home(&mut self) -> Vec<Effect> {
+        let previous = if self.page == Page::Home
+            && self.overlay.is_none()
+            && self.moving.is_none()
+            && let Target::App(id) = &self.focus
+            && self.dock_apps().iter().any(|app| app.id == *id)
+        {
+            Some((self.focus.clone(), self.home_scroll))
+        } else {
+            None
+        };
+        let previous_offset = self.cinema_offset;
+        let pending = self.return_home();
+        if previous.is_some() {
+            self.cinema_offset = previous_offset;
+        }
+        if let Some((focus, scroll)) = previous {
+            self.focus = focus;
+            self.home_scroll = scroll;
+        }
+        pending
+    }
+
     /// Shows one content tab on the home page and keeps focus on that tab.
     pub fn open_media(&mut self, media: MediaTab) {
         self.media = media;
         self.open(0);
+        self.cinema_browse = matches!(self.preferences.home_theme.as_str(), "horizonte" | "brasa");
         self.focus = if self.page == Page::Settings {
             Target::Sidebar(self.section)
         } else {
@@ -2566,6 +2646,8 @@ impl State {
     }
 
     pub fn open(&mut self, index: usize) {
+        self.cinema_browse = false;
+        self.cinema_offset = 0;
         self.weather.cancel_search();
         self.page = match index {
             1 => Page::Apps,
@@ -2621,11 +2703,10 @@ impl State {
     }
 
     pub fn dock_y(&self) -> f32 {
-        let home_y = match self.preferences.app_drawer_style {
-            // Leave 57.6px below the glass, with room for the 24px app-row peek.
-            crate::model::AppDrawerStyle::Tvos => 844.,
-            // Leave 48 logical pixels below the glass, including its 24px card padding.
-            crate::model::AppDrawerStyle::Minimal => 853.6,
+        let home_y = if self.preferences.home_theme == "geada" {
+            632.
+        } else {
+            896.
         };
         home_y - (home_y - 164.8) * self.drawer_progress()
     }
@@ -2690,21 +2771,34 @@ impl State {
             .collect()
     }
 
-    /// Backfill the six visible dock slots without changing saved favorites.
+    fn adaptive_dock(&self) -> bool {
+        matches!(
+            self.preferences.home_theme.as_str(),
+            "" | "geada" | "mare" | "estacao"
+        )
+    }
+    /// Give saved pins priority, then fill available slots with visible apps.
     pub fn dock_apps(&self) -> Vec<&App> {
         let mut apps = self.favorite_apps();
-        if apps.len() < HOME_DOCK_SLOTS {
+        let slots = if self.adaptive_dock() {
+            HOME_DOCK_SLOTS
+        } else {
+            3
+        };
+        if apps.len() < slots {
             let mut remaining: Vec<_> = self
                 .inventory
                 .apps
                 .iter()
                 .filter(|app| {
                     !self.preferences.hidden.contains(&app.id)
+                        && (!self.adaptive_dock()
+                            || !self.preferences.dock_unpinned.contains(&app.id))
                         && !apps.iter().any(|pinned| pinned.id == app.id)
                 })
                 .collect();
             remaining.sort_by_cached_key(|app| self.preferences.app_sort_key(app));
-            apps.extend(remaining.into_iter().take(HOME_DOCK_SLOTS - apps.len()));
+            apps.extend(remaining.into_iter().take(slots - apps.len()));
         }
         apps
     }
@@ -2740,28 +2834,52 @@ impl State {
 
     /// The favourites' glass card: their tiles scroll, draw and take pointer input only inside it.
     pub fn favorites_viewport(&self) -> Rect {
-        // dock_apps backfills from all visible apps. For pointer/wheel events we
-        // only need the number of occupied slots, not their sorted order.
-        let slots = self
-            .inventory
-            .apps
-            .iter()
-            .filter(|app| !self.preferences.hidden.contains(&app.id))
-            .take(HOME_DOCK_SLOTS)
-            .count();
-        self.dock_viewport_for(slots)
+        self.dock_viewport_for(self.dock_apps().len())
     }
-
+    // Use one geometry for painting, remote navigation, pointer hits and scrolling.
+    pub fn dock_pitch_for(&self, count: usize) -> f32 {
+        let n = count.clamp(1, HOME_DOCK_SLOTS) as f32;
+        if self.page == Page::Home && self.preferences.home_theme != "geada" {
+            // Keep 116px for Apps and at least 560px for the quick actions.
+            HOME_TILE_PITCH.min((1040. + 24.) / n)
+        } else {
+            HOME_TILE_PITCH
+        }
+    }
     pub fn dock_viewport_for(&self, count: usize) -> Rect {
         let content = self.content_viewport();
-        let tiles = if count <= HOME_DOCK_SLOTS {
-            HOME_TILE_WIDTH + (count.saturating_sub(1)) as f32 * HOME_TILE_PITCH
+        let n = if count == 0 {
+            3
         } else {
-            // Overflow: use full strip width for scrolling
-            HOME_STRIP_RIGHT - HOME_STRIP_LEFT
+            count.min(HOME_DOCK_SLOTS)
         };
-        let width = tiles + 2. * HOME_DOCK_PADDING;
-        Rect::new((1920. - width) / 2., content.y, width, content.h)
+        let tiles = n as f32 * self.dock_pitch_for(n) - 24.;
+        let left = if self.page == Page::Apps {
+            (1920. - tiles) / 2.
+        } else {
+            match self.preferences.home_theme.as_str() {
+                "geada" => (1920. - tiles - 118.) / 2.,
+                "estacao" => 423f32.min(1125. - tiles).max(HOME_STRIP_LEFT),
+                _ => HOME_STRIP_LEFT,
+            }
+        };
+        Rect::new(
+            left - HOME_DOCK_PADDING,
+            content.y,
+            tiles + 2. * HOME_DOCK_PADDING,
+            content.h,
+        )
+    }
+    pub fn grid_button_x(&self) -> f32 {
+        let card = self.favorites_viewport();
+        card.x + card.w + 6.
+    }
+    fn dock_bounds(&self) -> (f32, f32) {
+        let card = self.favorites_viewport();
+        (
+            card.x + HOME_DOCK_PADDING,
+            card.x + card.w - HOME_DOCK_PADDING,
+        )
     }
 
     pub fn apps_viewport(&self) -> Rect {
@@ -2872,7 +2990,9 @@ impl State {
         let favorites =
             (self.page == Page::Home || self.page == Page::Apps) && (x != 0 || over_favorites);
         if favorites {
-            self.scroll_favorites((if x != 0 { x } else { -y }) as f32 * HOME_TILE_PITCH);
+            self.scroll_favorites(
+                (if x != 0 { x } else { -y }) as f32 * self.dock_pitch_for(self.dock_apps().len()),
+            );
         } else {
             let bottom = self.scroll_bottom();
             let max = controls
@@ -2891,12 +3011,7 @@ impl State {
 
     pub fn scroll_favorites(&mut self, delta: f32) {
         let count = self.dock_apps().len();
-        let content = if count == 0 {
-            0.
-        } else {
-            (count - 1) as f32 * HOME_TILE_PITCH + HOME_TILE_WIDTH
-        };
-        let max = (content - (HOME_STRIP_RIGHT - HOME_STRIP_LEFT)).max(0.);
+        let max = count.saturating_sub(HOME_DOCK_SLOTS) as f32 * self.dock_pitch_for(count);
         let next = (self.home_scroll + delta).clamp(0., max.max(0.));
         if next != self.home_scroll {
             self.home_scroll = next;
@@ -2979,7 +3094,7 @@ impl State {
     }
 
     pub fn reconcile_focus(&mut self) {
-        if self.page == Page::Home {
+        if self.page == Page::Home || self.page == Page::Apps {
             self.scroll_favorites(0.);
         }
         if let Target::App(id) = &self.focus
@@ -3027,9 +3142,18 @@ impl State {
 
     pub fn first_content(&self) -> Target {
         match self.page {
+            Page::Home if self.cinema_home() => self
+                .dock_apps()
+                .first()
+                .map(|a| Target::App(a.id.clone()))
+                .unwrap_or(Target::HomeApps),
             Page::Home => self
                 .apps()
-                .get(((self.home_scroll - 0.01).max(0.) / HOME_TILE_PITCH).ceil() as usize)
+                .get(
+                    ((self.home_scroll - 0.01).max(0.)
+                        / self.dock_pitch_for(self.dock_apps().len()))
+                    .ceil() as usize,
+                )
                 .map(|app| Target::App(app.id.clone()))
                 .unwrap_or(if self.error.is_some() {
                     Target::Retry
@@ -3089,13 +3213,16 @@ impl State {
         let previous = self.scroll;
         let previous_home = self.home_scroll;
         if let Some(control) = controls.iter().find(|c| c.target == self.focus) {
-            if (self.page == Page::Home && matches!(self.focus, Target::App(_)))
+            if (self.page == Page::Home
+                && !self.cinema_home()
+                && matches!(self.focus, Target::App(_)))
                 || matches!(self.focus, Target::DockApp(_))
             {
-                if control.rect.x < HOME_STRIP_LEFT {
-                    self.home_scroll += control.rect.x - HOME_STRIP_LEFT;
-                } else if control.rect.x + control.rect.w > HOME_STRIP_RIGHT {
-                    self.home_scroll += control.rect.x + control.rect.w - HOME_STRIP_RIGHT;
+                let (left, right) = self.dock_bounds();
+                if control.rect.x < left {
+                    self.home_scroll += control.rect.x - left;
+                } else if control.rect.x + control.rect.w > right {
+                    self.home_scroll += control.rect.x + control.rect.w - right;
                 }
             }
             if matches!(
@@ -3322,6 +3449,12 @@ impl State {
 
     fn section_entry(&self) -> Target {
         match self.section {
+            THEMES_SECTION => Target::Theme(
+                crate::model::THEMES
+                    .iter()
+                    .position(|t| t.0 == self.preferences.home_theme)
+                    .unwrap_or(0),
+            ),
             1 => Target::Background(
                 (0..self.background_count())
                     .position(|index| {
@@ -3428,20 +3561,24 @@ impl State {
         self.dirty = true;
     }
 
-    /// The energy or timer pill that sits under the focused dock app, if there is one.
-    fn home_pill_below(&self, controls: &[Control]) -> Option<Target> {
-        let focused = controls.iter().find(|c| c.target == self.focus)?;
-        let (x, middle) = (
-            focused.rect.center().0,
-            focused.rect.y + focused.rect.h / 2.,
-        );
-        home_nearest(controls, x, false, |c| {
-            matches!(
-                c.target,
-                Target::Setting(crate::state::ENERGY_SAVING_SETTING)
-                    | Target::Setting(crate::state::SCREEN_OFF_SETTING)
-            ) && c.rect.y > middle
-        })
+    // In visual order. The optional cancel control only exists during a countdown.
+    fn home_actions(&self) -> Vec<Target> {
+        let mut row = vec![
+            Target::HomeApps,
+            Target::Setting(ENERGY_SAVING_SETTING),
+            Target::HomeRecents,
+            Target::HomeFavorites,
+            Target::Setting(SCREEN_OFF_SETTING),
+        ];
+        if self.screen_off_remaining().is_some() {
+            row.push(Target::Setting(SCREEN_OFF_CANCEL_SETTING));
+        }
+        row
+    }
+
+    fn open_home_apps(&mut self) {
+        self.open(1);
+        self.focus = self.first_content();
     }
 
     /// Moves focus inside the TMDB detail view: seasons on the left, episodes on the right.
@@ -3635,6 +3772,173 @@ impl State {
             return vec![];
         }
         if self.overlay.is_none() {
+            if self.cinema_move(direction, controls) {
+                return vec![];
+            }
+            if let Target::Theme(i) = self.focus {
+                let target = match direction {
+                    Direction::Left if i % 4 == 0 => Target::Sidebar(THEMES_SECTION),
+                    Direction::Left => Target::Theme(i - 1),
+                    Direction::Right => Target::Theme(
+                        (i + 1)
+                            .min(crate::model::THEMES.len() - 1)
+                            .min((i / 4) * 4 + 3),
+                    ),
+                    Direction::Up => Target::Theme(i.checked_sub(4).unwrap_or(i)),
+                    Direction::Down => Target::Theme(if i < 4 {
+                        (i + 4).min(crate::model::THEMES.len() - 1)
+                    } else {
+                        i
+                    }),
+                };
+                self.focus(target, controls);
+                return vec![];
+            }
+            if self.page == Page::Home && !self.iptv_search.open {
+                let nav = Target::Nav(self.media.index());
+                let geada = self.preferences.home_theme == "geada";
+                let station = self.preferences.home_theme == "estacao";
+                let x = controls
+                    .iter()
+                    .find(|c| c.target == self.focus)
+                    .map_or(960., |c| c.rect.center().0);
+                let (left, right) = self.dock_bounds();
+                let app = || {
+                    home_nearest(controls, x, true, |c| {
+                        matches!(c.target, Target::App(_))
+                            && c.rect.x >= left - 0.1
+                            && c.rect.x + c.rect.w <= right + 0.1
+                    })
+                    .unwrap_or(Target::HomeApps)
+                };
+                let shelf = || {
+                    home_nearest(controls, x, false, |c| {
+                        matches!(
+                            c.target,
+                            Target::TmdbCard(..)
+                                | Target::NovidadeCategory(_)
+                                | Target::RefreshNovidades
+                        )
+                    })
+                };
+                let dest = match (&self.focus, direction) {
+                    (Target::Nav(i), Direction::Up) if station => Some(if *i == 0 {
+                        self.first_input_target()
+                    } else {
+                        Target::Nav(i - 1)
+                    }),
+                    (Target::Nav(i), Direction::Down) if station => {
+                        Some(if i + 1 < MediaTab::ALL.len() {
+                            Target::Nav(i + 1)
+                        } else {
+                            app()
+                        })
+                    }
+                    (Target::Nav(_), Direction::Right) if station => {
+                        Some(shelf().unwrap_or_else(app))
+                    }
+                    (Target::Nav(_), Direction::Left) if station => Some(self.first_input_target()),
+                    (Target::TmdbCard(_, 0) | Target::App(_), Direction::Left)
+                        if station
+                            && (matches!(self.focus, Target::TmdbCard(..))
+                                || self
+                                    .apps()
+                                    .first()
+                                    .is_some_and(|a| self.focus == Target::App(a.id.clone()))) =>
+                    {
+                        Some(nav)
+                    }
+                    (
+                        Target::Nav(_) | Target::Input(_) | Target::UniversalSearch,
+                        Direction::Down,
+                    ) if geada => Some(app()),
+                    (Target::SettingsMenu, Direction::Down) if geada => {
+                        Some(Target::Setting(ENERGY_SAVING_SETTING))
+                    }
+                    (Target::App(_) | Target::HomeApps, Direction::Up) if geada => Some(
+                        if controls
+                            .iter()
+                            .any(|c| c.target == Target::WeatherConfigure)
+                        {
+                            Target::WeatherConfigure
+                        } else {
+                            nav
+                        },
+                    ),
+                    (Target::App(_) | Target::HomeApps, Direction::Down) if geada => {
+                        if let Some(t) = shelf() {
+                            Some(t)
+                        } else {
+                            self.open_home_apps();
+                            return vec![];
+                        }
+                    }
+                    (Target::TmdbCard(..), Direction::Up) if geada => {
+                        let top = controls
+                            .iter()
+                            .find(|c| c.target == self.focus)
+                            .map_or(0., |c| c.rect.y);
+                        Some(
+                            home_nearest(controls, x, true, |c| {
+                                matches!(c.target, Target::TmdbCard(..)) && c.rect.y < top - 1.
+                            })
+                            .unwrap_or_else(app),
+                        )
+                    }
+                    (Target::RefreshNovidades | Target::NovidadeCategory(_), Direction::Up)
+                        if geada =>
+                    {
+                        Some(app())
+                    }
+                    (Target::NovidadeCard(_), Direction::Down) if geada => {
+                        self.open_home_apps();
+                        return vec![];
+                    }
+                    _ => None,
+                };
+                if let Some(t) = dest {
+                    self.focus(t, controls);
+                    return vec![];
+                }
+            }
+            if self.page == Page::Home
+                && !self.iptv_search.open
+                && !matches!(self.focus, Target::App(_))
+                && let Some(i) = self.home_actions().iter().position(|t| *t == self.focus)
+            {
+                let actions = self.home_actions();
+                let target = match direction {
+                    Direction::Left if i > 0 && self.preferences.home_theme == "geada" => {
+                        Target::HomeApps
+                    }
+                    Direction::Up if i == 1 && self.preferences.home_theme == "geada" => {
+                        Target::SettingsMenu
+                    }
+                    Direction::Up if i > 1 && self.preferences.home_theme == "geada" => {
+                        actions[i - 1].clone()
+                    }
+                    Direction::Down if i > 0 && self.preferences.home_theme == "geada" => {
+                        actions.get(i + 1).cloned().unwrap_or(Target::HomeApps)
+                    }
+                    Direction::Left if i == 0 => self
+                        .dock_apps()
+                        .last()
+                        .map(|a| Target::App(a.id.clone()))
+                        .unwrap_or(Target::HomeApps),
+                    Direction::Left => actions[i - 1].clone(),
+                    Direction::Right => actions[(i + 1).min(actions.len() - 1)].clone(),
+                    Direction::Down => {
+                        self.open_home_apps();
+                        return vec![];
+                    }
+                    Direction::Up => home_nearest(controls, 960., true, |c| {
+                        matches!(c.target, Target::TmdbCard(..) | Target::NovidadeCard(..))
+                    })
+                    .unwrap_or(Target::Nav(self.media.index())),
+                };
+                self.focus(target, controls);
+                return vec![];
+            }
             // Home: Down from the top Nav bar on Novidades goes directly to the category pills
             // (or Refresh button if no categories yet), making navigation 100% fluid without needing Search.
             if self.page == Page::Home
@@ -3811,8 +4115,12 @@ impl State {
                 if let Some(index) = apps.iter().position(|app| &app.id == id) {
                     match direction {
                         Direction::Left | Direction::Right => {
+                            if matches!(direction, Direction::Right) && index + 1 == apps.len() {
+                                self.focus(Target::HomeApps, controls);
+                                return vec![];
+                            }
                             let next = if matches!(direction, Direction::Left) {
-                                (index + apps.len() - 1) % apps.len()
+                                index.saturating_sub(1)
                             } else {
                                 (index + 1) % apps.len()
                             };
@@ -3828,14 +4136,7 @@ impl State {
                             controls,
                         ),
                         Direction::Down => {
-                            // Down from a dock app reaches the pills under it first. The app
-                            // drawer opens from the pills, or from the dock when no pill is below.
-                            if let Some(pill) = self.home_pill_below(controls) {
-                                self.focus(pill, controls);
-                            } else if !self.drawer_apps().is_empty() {
-                                self.open(1);
-                                self.focus = self.first_content();
-                            }
+                            self.focus(Target::Setting(ENERGY_SAVING_SETTING), controls);
                         }
                     }
                     return vec![];
@@ -4206,69 +4507,6 @@ impl State {
             }
             if self.focus == Target::Setting(1) && matches!(direction, Direction::Up) {
                 self.focus(Target::SettingsMenu, controls);
-                return vec![];
-            }
-            // Energy saving and the screen-off timer (plus optional Cancel pill) sit under the dock on Home.
-            if self.page == Page::Home
-                && matches!(
-                    self.focus,
-                    Target::Setting(crate::state::ENERGY_SAVING_SETTING)
-                        | Target::Setting(crate::state::SCREEN_OFF_SETTING)
-                        | Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING)
-                )
-            {
-                match direction {
-                    Direction::Left
-                        if self.focus
-                            == Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING) =>
-                    {
-                        self.focus(Target::Setting(crate::state::SCREEN_OFF_SETTING), controls);
-                    }
-                    Direction::Left
-                        if self.focus == Target::Setting(crate::state::SCREEN_OFF_SETTING) =>
-                    {
-                        self.focus(
-                            Target::Setting(crate::state::ENERGY_SAVING_SETTING),
-                            controls,
-                        );
-                    }
-                    Direction::Right
-                        if self.focus == Target::Setting(crate::state::ENERGY_SAVING_SETTING) =>
-                    {
-                        self.focus(Target::Setting(crate::state::SCREEN_OFF_SETTING), controls);
-                    }
-                    Direction::Right
-                        if self.focus == Target::Setting(crate::state::SCREEN_OFF_SETTING)
-                            && self.screen_off_remaining().is_some() =>
-                    {
-                        self.focus(
-                            Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING),
-                            controls,
-                        );
-                    }
-                    // The pills sit under the dock: Up returns to the app above them.
-                    Direction::Up => {
-                        let above =
-                            controls
-                                .iter()
-                                .find(|c| c.target == self.focus)
-                                .and_then(|c| {
-                                    home_nearest(controls, c.rect.center().0, true, |other| {
-                                        matches!(other.target, Target::App(_))
-                                            && other.rect.y + other.rect.h <= c.rect.y + 1.
-                                    })
-                                });
-                        self.focus(above.unwrap_or(Target::SettingsMenu), controls);
-                    }
-                    // Down from the pills opens the app drawer, which Down from the dock no longer does.
-                    Direction::Down => {
-                        if !self.drawer_apps().is_empty() {
-                            self.open(1);
-                            self.focus = self.first_content();
-                        }
-                    }
-                    _ => {}
-                }
                 return vec![];
             }
             if matches!(
@@ -4719,14 +4957,15 @@ impl State {
             return vec![];
         };
         let (x, y) = current.rect.center();
+        let (left, right) = self.dock_bounds();
         let next = controls
             .iter()
             .filter(|candidate| candidate.target != self.focus)
             .filter(|candidate| {
                 self.page != Page::Home
                     || !matches!(candidate.target, Target::App(_))
-                    || (candidate.rect.x >= HOME_STRIP_LEFT - 0.1
-                        && candidate.rect.x + candidate.rect.w <= HOME_STRIP_RIGHT + 0.1)
+                    || (candidate.rect.x >= left - 0.1
+                        && candidate.rect.x + candidate.rect.w <= right + 0.1)
             })
             .filter_map(|candidate| {
                 // Header controls never steal an Up route from the active tab.
@@ -4851,11 +5090,69 @@ impl State {
         }
     }
 
+    pub fn dimmer_title(&self) -> &'static str {
+        if self.preferences.language == crate::i18n::Language::Pt {
+            "Brilho"
+        } else {
+            "Brightness"
+        }
+    }
+
     /// Shows the TV's real Energy Saving. The pill used to show only what Luma last sent, so a level
     /// changed in LG's own menu never reached it. A read that lands while Luma is changing the
     /// setting is ignored: that change reports its own result.
-    pub fn energy_saving_read(&mut self, result: Result<bool, String>) -> Vec<Effect> {
+    pub fn dimmer_level_label(&self) -> &'static str {
+        let pt = self.preferences.language == crate::i18n::Language::Pt;
+        match self.preferences.dimmer_level {
+            1 => {
+                if pt {
+                    "Noturno 1"
+                } else {
+                    "Night 1"
+                }
+            }
+            2 => {
+                if pt {
+                    "Noturno 2"
+                } else {
+                    "Night 2"
+                }
+            }
+            3 => {
+                if pt {
+                    "Ultra Escuro"
+                } else {
+                    "Ultra Dark"
+                }
+            }
+            _ => {
+                if self.preferences.energy_saving_restore_mode.is_some() {
+                    if pt { "Ligado" } else { "On" }
+                } else if pt {
+                    "Desligado"
+                } else {
+                    "Off"
+                }
+            }
+        }
+    }
+
+    /// Emergency / quick restore (e.g. holding the Red button for 3 seconds): turns off Screen
+    /// Dimmer and restores the TV's saved original picture settings.
+    pub fn restore_dimmer(&mut self) -> Vec<Effect> {
         if self.energy_saving_busy {
+            return vec![];
+        }
+        self.energy_saving_busy = true;
+        self.dirty = true;
+        vec![Effect::EnergySaving {
+            level: 0,
+            backup: self.preferences.dimmer_backup.clone(),
+        }]
+    }
+
+    pub fn energy_saving_read(&mut self, result: Result<bool, String>) -> Vec<Effect> {
+        if self.energy_saving_busy || self.preferences.dimmer_level > 0 {
             return vec![];
         }
         match result {
@@ -4877,18 +5174,36 @@ impl State {
 
     pub fn energy_saving_response(
         &mut self,
-        enabled: bool,
-        result: Result<String, String>,
+        level: u8,
+        result: Result<Option<crate::model::DimmerBackup>, String>,
     ) -> Vec<Effect> {
         self.energy_saving_busy = false;
+        let pt = self.preferences.language == crate::i18n::Language::Pt;
         match result {
-            Ok(previous) => {
-                self.preferences.energy_saving_restore_mode = enabled.then_some(previous);
+            Ok(backup) => {
+                self.preferences.dimmer_level = level;
+                self.preferences.dimmer_backup = backup;
+                self.preferences.energy_saving_restore_mode = (level > 0).then(|| "max".to_owned());
                 self.dirty = true;
+                if level == 0 {
+                    self.notify(if pt {
+                        "Brilho restaurado"
+                    } else {
+                        "Brightness restored"
+                    });
+                } else {
+                    let title = self.dimmer_title();
+                    let lbl = self.dimmer_level_label();
+                    self.notify(if pt {
+                        format!("{title}: {lbl} · segure Vermelho 3s para restaurar")
+                    } else {
+                        format!("{title}: {lbl} · hold Red 3s to restore")
+                    });
+                }
                 vec![Effect::Save]
             }
             Err(error) => {
-                eprintln!("MonsLuma Energy Saving: {error}");
+                eprintln!("MonsLuma Dimmer: {error}");
                 self.notify(self.preferences.language.t("energySavingError"));
                 vec![]
             }
@@ -5330,6 +5645,47 @@ impl State {
         }
     }
 
+    fn launch_weekly(&mut self, item: crate::streaming_novidades::MatchedNovidade) -> Vec<Effect> {
+        if item.release.media_type == crate::streaming_novidades::ReleaseMediaType::Movie {
+            self.remember_iptv(crate::iptv_search::IptvRecent {
+                title: item.iptv_title.clone(),
+                id: item.iptv_id.clone(),
+                extension: item.iptv_extension.clone(),
+                episode: None,
+                icon: item.iptv_image.clone(),
+            });
+        }
+        let params = match item.release.media_type {
+            crate::streaming_novidades::ReleaseMediaType::Movie => {
+                let mut p = serde_json::json!({
+                    "action": "play_movie",
+                    "movie_id": item.iptv_id,
+                    "title": item.iptv_title,
+                });
+                if let Some(ext) = item.iptv_extension {
+                    p["ext"] = serde_json::Value::String(ext);
+                }
+                if let Some(icon) = item.iptv_image {
+                    p["icon"] = serde_json::Value::String(icon);
+                }
+                p
+            }
+            crate::streaming_novidades::ReleaseMediaType::Series => serde_json::json!({
+                "action": "play_series",
+                "series_id": item.iptv_id,
+                "title": item.iptv_title,
+            }),
+        };
+        self.dirty = true;
+        return vec![
+            Effect::Save,
+            Effect::LaunchWithParams {
+                id: "com.sharktie.iptv".into(),
+                params,
+            },
+        ];
+    }
+
     pub fn activate(&mut self) -> Vec<Effect> {
         if self.recents_open() {
             use crate::recents::Command;
@@ -5354,6 +5710,58 @@ impl State {
             return self.send_tile(tile);
         }
         match self.focus.clone() {
+            Target::CinemaHome => {
+                self.cinema_browse = false;
+                self.cinema_offset = 0;
+                self.focus = self.first_content();
+                self.dirty = true;
+            }
+            Target::CinemaLive => {
+                return vec![Effect::LaunchWithParams {
+                    id: "com.sharktie.iptv".into(),
+                    params: serde_json::json!({"action":"open_live"}),
+                }];
+            }
+            Target::CinemaRecent(i) => return self.activate_iptv_recent(i),
+            Target::CinemaHero => {
+                if self.preferences.home_theme == "horizonte" {
+                    if let Some(recent) = self.last_series() {
+                        let params = recent.play_params();
+                        self.remember_iptv(recent);
+                        return vec![
+                            Effect::Save,
+                            Effect::LaunchWithParams {
+                                id: "com.sharktie.iptv".into(),
+                                params,
+                            },
+                        ];
+                    }
+                    return self.request_iptv_recents();
+                }
+                if let Some(item) = self.weekly.current().cloned() {
+                    return self.launch_weekly(item);
+                }
+                self.open_media(MediaTab::Novidades);
+            }
+            Target::Theme(index) => {
+                if let Some(&(id, _)) = crate::model::THEMES.get(index) {
+                    self.preferences.home_theme = id.into();
+                    self.sync_banners();
+                    self.cinema_offset = 0;
+                    self.cinema_browse = false;
+                    self.preferences.background = id.into();
+                    self.preferences.deleted_backgrounds.retain(|s| s != id);
+                    self.preferences.wallpaper_gradient = true;
+                    self.preferences.wallpaper_cycle = false;
+                    self.previous_background = None;
+                    self.home_scroll = 0.;
+                    self.dirty = true;
+                    return vec![Effect::Save];
+                }
+            }
+            Target::HomeApps => self.open_home_apps(),
+            Target::HomeRecents => return self.request_iptv_recents(),
+            Target::HomeFavorites => return self.open_favorites(),
             Target::Nav(index) => match MediaTab::ALL.get(index) {
                 Some(media) => self.open_media(*media),
                 None => self.open(2),
@@ -5398,6 +5806,13 @@ impl State {
                 return vec![Effect::Launch("com.palm.app.settings".into())];
             }
             Target::App(_) if self.managing_apps() && !self.launching => self.options(),
+            Target::DockApp(id) | Target::App(id)
+                if !self.launching
+                    && (matches!(self.focus, Target::DockApp(_)) || self.page == Page::Home)
+                    && !id.starts_with("luma.usb.") =>
+            {
+                return vec![Effect::ResumeApp(id)];
+            }
             Target::App(id) | Target::DockApp(id) | Target::Input(id) if !self.launching => {
                 if matches!(self.overlay, Some(Overlay::Inputs)) {
                     self.back();
@@ -5431,7 +5846,11 @@ impl State {
             }
             Target::IptvSearchClose => {
                 self.iptv_search.open = false;
-                self.focus = Target::UniversalSearch;
+                self.focus = if self.page == Page::Home && self.iptv_search.recents {
+                    Target::HomeRecents
+                } else {
+                    Target::UniversalSearch
+                };
                 self.dirty = true;
             }
             Target::IptvProfile => {
@@ -5629,44 +6048,7 @@ impl State {
                 let Some(item) = self.novidades_window_items().get(slot).cloned().cloned() else {
                     return vec![];
                 };
-                if item.release.media_type == crate::streaming_novidades::ReleaseMediaType::Movie {
-                    self.remember_iptv(crate::iptv_search::IptvRecent {
-                        title: item.iptv_title.clone(),
-                        id: item.iptv_id.clone(),
-                        extension: item.iptv_extension.clone(),
-                        episode: None,
-                        icon: item.iptv_image.clone(),
-                    });
-                }
-                let params = match item.release.media_type {
-                    crate::streaming_novidades::ReleaseMediaType::Movie => {
-                        let mut p = serde_json::json!({
-                            "action": "play_movie",
-                            "movie_id": item.iptv_id,
-                            "title": item.iptv_title,
-                        });
-                        if let Some(ext) = item.iptv_extension {
-                            p["ext"] = serde_json::Value::String(ext);
-                        }
-                        if let Some(icon) = item.iptv_image {
-                            p["icon"] = serde_json::Value::String(icon);
-                        }
-                        p
-                    }
-                    crate::streaming_novidades::ReleaseMediaType::Series => serde_json::json!({
-                        "action": "play_series",
-                        "series_id": item.iptv_id,
-                        "title": item.iptv_title,
-                    }),
-                };
-                self.dirty = true;
-                return vec![
-                    Effect::Save,
-                    Effect::LaunchWithParams {
-                        id: "com.sharktie.iptv".into(),
-                        params,
-                    },
-                ];
+                return self.launch_weekly(item);
             }
             Target::TmdbApiKey(widget) => self.open_keyboard(TextField::TmdbApiKey(widget)),
             Target::MarketSymbol(kind) => self.open_keyboard(TextField::Market(kind)),
@@ -6325,12 +6707,12 @@ impl State {
                         if self.energy_saving_busy {
                             return vec![];
                         }
-                        let enabled = self.preferences.energy_saving_restore_mode.is_none();
+                        let next_level = (self.preferences.dimmer_level + 1) % 4;
                         self.energy_saving_busy = true;
                         self.dirty = true;
                         return vec![Effect::EnergySaving {
-                            enabled,
-                            restore_mode: self.preferences.energy_saving_restore_mode.clone(),
+                            level: next_level,
+                            backup: self.preferences.dimmer_backup.clone(),
                         }];
                     }
                     9 => {
@@ -6547,7 +6929,9 @@ impl State {
                     self.open(0);
                     self.focus = Target::App(id.clone());
                     if let Some(index) = self.dock_apps().iter().position(|app| app.id == id) {
-                        self.scroll_favorites(index as f32 * HOME_TILE_PITCH);
+                        self.scroll_favorites(
+                            index as f32 * self.dock_pitch_for(self.dock_apps().len()),
+                        );
                     }
                     self.moving = Some(id);
                     self.notice = None;
@@ -6588,7 +6972,9 @@ impl State {
                     .find(|app| app.id == id)
                     .map_or(id.clone(), |app| app.title.clone());
                 if index == 0 {
+                    self.preferences.dock_unpinned.retain(|item| item != &id);
                     if favorites.contains(&id) {
+                        self.preferences.dock_unpinned.push(id.clone());
                         favorites.retain(|item| item != &id);
                         self.notify(
                             self.preferences
@@ -6702,7 +7088,11 @@ impl State {
         }
         if self.iptv_search.open {
             self.iptv_search.open = false;
-            self.focus = Target::UniversalSearch;
+            self.focus = if self.page == Page::Home && self.iptv_search.recents {
+                Target::HomeRecents
+            } else {
+                Target::UniversalSearch
+            };
             self.dirty = true;
             return vec![];
         }
@@ -6814,6 +7204,11 @@ impl State {
             }
             _ => {}
         }
+        if self.cinema_home() && self.cinema_browse {
+            self.cinema_browse = false;
+            self.focus = Target::CinemaHome;
+            return vec![];
+        }
         if self.page == Page::Settings && matches!(self.focus, Target::Sidebar(_)) {
             self.open(0);
             return vec![];
@@ -6834,3 +7229,5 @@ impl State {
         vec![]
     }
 }
+
+include!("cinema_state.rs");

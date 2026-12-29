@@ -3,8 +3,28 @@ use crate::weather::{Location, Unit};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-pub const BACKGROUNDS: [(&str, &str); 1] = [("midnight", "Midnight")];
-pub const DEFAULT_BACKGROUND: &str = "midnight";
+pub const THEMES: [(&str, &str); 8] = [
+    ("geada", "Geada"),
+    ("mare", "Maré"),
+    ("estacao", "Estação"),
+    ("horizonte", "Horizonte"),
+    ("pulso", "Pulso"),
+    ("florada", "Florada"),
+    ("brasa", "Brasa"),
+    ("coral", "Coral"),
+];
+pub const BACKGROUNDS: [(&str, &str); 9] = [
+    ("horizonte", "Horizonte"),
+    ("pulso", "Pulso"),
+    ("florada", "Florada"),
+    ("brasa", "Brasa"),
+    ("coral", "Coral"),
+    ("estacao", "Estação"),
+    ("geada", "Geada"),
+    ("mare", "Maré"),
+    ("midnight", "Midnight"),
+];
+pub const DEFAULT_BACKGROUND: &str = "geada";
 
 // Generic fallbacks use delimited words, so "game" does not match "endgame".
 // Non-ASCII bytes count as boundaries for localized titles. Curated vector
@@ -471,20 +491,20 @@ impl HomeWidget {
 
     pub fn default_position(self) -> WidgetPosition {
         WidgetPosition {
-            // The fresh-install layout: greeting and weather stacked in the second column, and the
+            // The fresh-install layout: greeting and weather stacked in the first column, and the
             // TMDB rails share the cell under them, one per content tab.
             column: match self.kind() {
-                Self::Greeting => 1,
-                Self::Weather => 1,
+                Self::Greeting => 0,
+                Self::Weather => 0,
                 Self::Crypto => 0,
                 Self::Stocks => 1,
-                Self::TrendingMovies => 1,
-                Self::TrendingSeries => 1,
+                Self::TrendingMovies => 0,
+                Self::TrendingSeries => 0,
                 Self::TopRatedMovies => 0,
                 Self::TopRatedSeries => 0,
                 Self::UpcomingMovies => 0,
-                Self::TrendingAnime => 1,
-                Self::TrendingDoramas => 1,
+                Self::TrendingAnime => 0,
+                Self::TrendingDoramas => 0,
                 _ => unreachable!(),
             },
             row: match self.kind() {
@@ -704,10 +724,14 @@ pub struct Preferences {
     #[serde(rename = "date_position", skip_serializing)]
     pub legacy_date_position: Option<WidgetPosition>,
     pub favorites: Option<Vec<String>>,
+    /// Apps explicitly unpinned must not reappear just to fill an empty tile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dock_unpinned: Vec<String>,
     /// TMDB titles starred with a long press of green, in the order they were added.
     pub tmdb_favorites: Vec<TmdbFavorite>,
     pub custom_tiles: Vec<CustomTile>,
     pub hidden: Vec<String>,
+    pub home_theme: String,
     pub background: String,
     pub deleted_backgrounds: Vec<String>,
     pub hour_24: bool,
@@ -745,6 +769,12 @@ pub struct Preferences {
     pub tmdb_api_key: String,
     /// Previous picture energy-saving mode while MonsLuma's dimming toggle is enabled.
     pub energy_saving_restore_mode: Option<String>,
+    /// Hardware Screen Dimmer level: 0 = Off, 1 = Night 1, 2 = Night 2, 3 = Ultra Dark.
+    #[serde(default)]
+    pub dimmer_level: u8,
+    /// Original picture settings captured before enabling dimmer_level > 0.
+    #[serde(default)]
+    pub dimmer_backup: Option<DimmerBackup>,
     /// Xtream profile used by launcher-wide search; distinct apps cannot read each other's storage.
     pub iptv_server_url: String,
     pub iptv_username: String,
@@ -775,6 +805,21 @@ fn default_trending_doramas() -> TmdbWidgetSettings {
     }
 }
 
+/// Snapshot of the TV's original picture settings saved before MonsLuma's Screen Dimmer activates,
+/// so returning to Off (or holding the Red remote key for 3s) restores the user's exact picture.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DimmerBackup {
+    pub energy_saving: String,
+    pub backlight: Option<i64>,
+    pub oled_light: Option<i64>,
+    pub contrast: Option<i64>,
+    pub brightness: Option<i64>,
+    #[serde(default)]
+    pub dimension: Option<serde_json::Value>,
+    #[serde(default)]
+    pub pwm_duty: Option<i64>,
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -801,9 +846,11 @@ impl Default for Preferences {
             weather_position: HomeWidget::Weather.default_position(),
             legacy_date_position: None,
             favorites: None,
+            dock_unpinned: vec![],
             tmdb_favorites: Vec::new(),
             custom_tiles: vec![],
             hidden: vec![],
+            home_theme: String::new(),
             background: DEFAULT_BACKGROUND.into(),
             deleted_backgrounds: vec![],
             hour_24: false,
@@ -818,13 +865,7 @@ impl Default for Preferences {
             input_names: BTreeMap::new(),
             input_icons: BTreeMap::new(),
             show_weather: true,
-            weather_location: Some(crate::weather::Location {
-                name: "São Paulo".to_string(),
-                region: "São Paulo".to_string(),
-                country: "Brazil".to_string(),
-                latitude: -23.5505,
-                longitude: -46.6333,
-            }),
+            weather_location: None,
             temperature_unit: Unit::Celsius,
             language: Language::En,
             text_rendering: crate::text_rendering::TextRendering::default(),
@@ -834,6 +875,8 @@ impl Default for Preferences {
             wallpaper_changed: 0,
             tmdb_api_key: String::new(),
             energy_saving_restore_mode: None,
+            dimmer_level: 0,
+            dimmer_backup: None,
             iptv_server_url: String::new(),
             iptv_username: String::new(),
             iptv_password: String::new(),
@@ -1286,6 +1329,12 @@ impl Preferences {
     }
 
     pub fn sanitize(&mut self) {
+        if !THEMES.iter().any(|t| t.0 == self.home_theme) {
+            self.home_theme = DEFAULT_BACKGROUND.into();
+            self.background = DEFAULT_BACKGROUND.into();
+            self.wallpaper_gradient = true;
+            self.wallpaper_cycle = false;
+        }
         if self.weather_style == WeatherStyle::NoIcon {
             self.weather_style = WeatherStyle::Standard;
             self.weather_icons = WeatherIconStyle::None;
@@ -1326,6 +1375,35 @@ impl Preferences {
         {
             self.greeting_position = HomeWidget::Greeting.default_position();
             self.weather_position = HomeWidget::Weather.default_position();
+        }
+        // Move only the former stock stack, never a custom composition.
+        if self.greeting_position == (WidgetPosition { column: 1, row: 0 })
+            && self.weather_position == (WidgetPosition { column: 1, row: 1 })
+            && self
+                .widgets()
+                .into_iter()
+                .filter(|w| self.has_widget(*w))
+                .all(|w| {
+                    matches!(w, HomeWidget::Greeting | HomeWidget::Weather)
+                        || (w.is_tmdb_widget()
+                            && self.widget_position(w) == (WidgetPosition { column: 1, row: 2 }))
+                })
+        {
+            for w in self.widgets() {
+                if self.widget_position(w).column == 1
+                    && matches!(
+                        w,
+                        HomeWidget::Greeting
+                            | HomeWidget::Weather
+                            | HomeWidget::TrendingMovies
+                            | HomeWidget::TrendingSeries
+                            | HomeWidget::TrendingAnime
+                            | HomeWidget::TrendingDoramas
+                    )
+                {
+                    self.set_widget_position(w, w.default_position());
+                }
+            }
         }
         let mut placed = Vec::new();
         for widget in self.widgets() {

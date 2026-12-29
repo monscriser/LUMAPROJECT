@@ -526,8 +526,14 @@ body {
 #vod-seasons { margin-top: 2.375rem; }
 #vod-season-tabs { margin-bottom: 1.25rem; }
 .vod-season-tab {
+    box-sizing: border-box;
+    width: 6rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: top;
     margin: 0 0.625rem 0.625rem 0;
-    padding: 0.625rem 1.375rem;
+    padding: 0.625rem 0.5rem;
     border-radius: 62.4375rem;
     border: 1px solid rgba(255,255,255,0.10);
     background: var(--vod-surface);

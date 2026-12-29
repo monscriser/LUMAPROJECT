@@ -10,8 +10,8 @@
     {
       "id": "com.sharktie.iptv",
       "title": "IPTV player",
-      "iconUri": "https://raw.githubusercontent.com/sharktie/lg-iptv/main/icon.png",
-      "manifestUrl": "https://github.com/sharktie/lg-iptv/releases/latest/download/manifest.json",
+      "iconUri": "https://raw.githubusercontent.com/monscriser/LUMAPROJECT/main/lg-iptv/icon.png",
+      "manifestUrl": "https://github.com/monscriser/LUMAPROJECT/releases/latest/download/manifest.json",
       "pool": "main",
       "shortDescription": "IPTV player for webOS."
     }

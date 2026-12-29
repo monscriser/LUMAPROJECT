@@ -76,7 +76,7 @@ window.Episodes = (function () {
        list, so both paths produce identical playlists. */
     function slimEpisodes(list) {
         var out = [];
-        for (var i = 0; i < list.length && i < 120; i++) {
+        for (var i = 0; i < list.length; i++) {
             var ep = list[i];
             var num = ep.episode_num != null ? ep.episode_num : '';
             out.push({
@@ -182,7 +182,7 @@ window.Episodes = (function () {
                     return;
                 }
 
-                var pl = slimEpisodes(list);
+                var pl = slimEpisodes(list.slice().sort(function (a,b) { return Number(a.episode_num) - Number(b.episode_num); }));
                 var idx = -1;
                 for (var j = 0; j < pl.length; j++) {
                     if (String(pl[j].id) === String(_meta.id)) { idx = j; break; }
@@ -232,6 +232,20 @@ window.Episodes = (function () {
         return e.num !== '' && e.num != null ? 'Episode ' + e.num : (e.title || 'Next episode');
     }
 
+    function hasPrevious() {
+        var pl = playlist(), i = index();
+        return !!(pl && i > 0 && pl[i] && pl[i - 1]);
+    }
+    function playPrevious() {
+        if (!hasPrevious() || typeof _onPlay !== 'function') return false;
+        _onPlay(playlist(), index() - 1, _meta);
+        return true;
+    }
+    function nextInfo() {
+        var e = nextEntry();
+        return e ? { id: e.id, season: _meta.season, episode: e.num } : null;
+    }
+
     function playNext() {
         var pl = playlist(), i = index();
         if (!pl || i < 0 || i + 1 >= pl.length) return false;
@@ -279,6 +293,7 @@ window.Episodes = (function () {
     return {
         AUTONEXT_SEC: AUTONEXT_SEC,
         init: init, resolving: resolving, describe: describe,
+        hasPrevious: hasPrevious, playPrevious: playPrevious, nextInfo: nextInfo,
         hasNext: hasNext, nextEntry: nextEntry, currentSubs: currentSubs, nextLabel: nextLabel, playNext: playNext
     };
 }());

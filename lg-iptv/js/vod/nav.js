@@ -168,6 +168,7 @@ function detailItems() {
     var listBtn = document.getElementById('vod-list-btn');
     if (playBtn.style.display !== 'none') arr.push(playBtn);
     if (listBtn) arr.push(listBtn);
+    if (!detailIsSeries) return arr;
     arr = arr.concat(Array.prototype.slice.call(document.querySelectorAll('#vod-season-tabs .vod-season-tab')));
     arr = arr.concat(Array.prototype.slice.call(document.querySelectorAll('#vod-episode-list .vod-ep-row')));
     return arr;
@@ -209,17 +210,31 @@ window.addEventListener('keydown', function (e) {
     if (!elDetail.hidden) {
         if (kc === KEY.BACK) { closeDetail(); return; }
         var di = detailItems();
-        if (kc === KEY.DOWN) { detailFocus = Math.min(di.length - 1, detailFocus + 1); paintDetailFocus(); }
-        else if (kc === KEY.UP) { if (detailFocus === 0) { closeDetail(); } else { detailFocus--; paintDetailFocus(); } }
-        else if (kc === KEY.LEFT || kc === KEY.RIGHT) {
-            // move between season tabs if focused on one
-            var cur = di[detailFocus];
-            if (cur && cur.classList.contains('vod-season-tab')) {
-                var tabs = Array.prototype.slice.call(document.querySelectorAll('#vod-season-tabs .vod-season-tab'));
-                var ti = tabs.indexOf(cur) + (kc === KEY.RIGHT ? 1 : -1);
-                if (ti >= 0 && ti < tabs.length) { detailFocus = di.indexOf(tabs[ti]); paintDetailFocus(); }
+        var cur = di[detailFocus];
+        if (!cur) return;
+        if (kc === KEY.ENTER) { cur.click(); return; }
+        var vertical = kc === KEY.DOWN || kc === KEY.UP;
+        if (!vertical && kc !== KEY.LEFT && kc !== KEY.RIGHT) return;
+        var dir = kc === KEY.DOWN || kc === KEY.RIGHT ? 1 : -1;
+        var row = di.filter(function (el) { return el.offsetTop === cur.offsetTop && el.offsetParent === cur.offsetParent; });
+        var target;
+        if (!vertical) {
+            target = row[row.indexOf(cur) + dir];
+        } else {
+            var edge = dir > 0 ? row[row.length - 1] : row[0];
+            var adjacent = di[di.indexOf(edge) + dir];
+            if (!adjacent && dir < 0) { closeDetail(); return; }
+            if (adjacent) {
+                var nextRow = di.filter(function (el) {
+                    return el.offsetTop === adjacent.offsetTop && el.offsetParent === adjacent.offsetParent;
+                });
+                target = nextRow[Math.min(row.indexOf(cur), nextRow.length - 1)];
+                if (cur.classList.contains('vod-ep-row') && adjacent.classList.contains('vod-season-tab')) {
+                    target = document.querySelector('#vod-season-tabs .active') || adjacent;
+                }
             }
-        } else if (kc === KEY.ENTER) { if (di[detailFocus]) di[detailFocus].click(); }
+        }
+        if (target) { detailFocus = di.indexOf(target); paintDetailFocus(); }
         return;
     }
 

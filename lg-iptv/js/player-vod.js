@@ -150,6 +150,7 @@
         };
         /* Set only now that every early return is behind us — a call that bailed
            out above navigated nowhere and must not block a later, valid one. */
+        leavePlayer();
         _navigating = true;
 
         Store.setRaw('iptv_play_url', nextUrl);
@@ -226,7 +227,7 @@
         cancelAutoNext();
         hidePill();
         if (a === 'next')       Episodes.playNext();
-        else if (a === 'skip')  skipActive();
+        else if (a === 'skip') skipActive(ctrlSkipEl && ctrlSkipEl.getAttribute('data-skip'));
     }
 
     function cancelAutoNext() { autoNextAt = 0; }
@@ -317,18 +318,51 @@
 
     /* Jumps to the confirmed end of one segment, never past the file. */
     function skipActive(type) {
+        if (skipPending || video.seeking || video.ended) return;
         var t = type || SkipSegments.activeAt(video.currentTime)[0];
         if (!t) return;
         var target = SkipSegments.skipTarget(t);
         if (target == null) return;
         var dur = video.duration;
         if (isFinite(dur) && target > dur - 1) target = dur - 1;
+        if (!isFinite(target) || target <= video.currentTime) return;
+        var origin = video.currentTime;
+        var wasPlaying = !video.paused;
         skipPending = true;
         autoSkipped[t] = true;
-        /* A seek that never reports 'seeked' must not freeze the pill for good. */
-        setTimeout(function () { skipPending = false; }, 3000);
-        try { video.currentTime = target; } catch (e) { skipPending = false; }
-        refreshPill();
+        hidePill();
+        setSkipButton(null);
+        function finishJump(ok) {
+            clearTimeout(timer);
+            video.removeEventListener('timeupdate', check);
+            video.removeEventListener('seeked', check);
+            skipPending = false;
+            if (ok && SkipSegments.confirmLearned) SkipSegments.confirmLearned(t);
+            if (ok && t === 'intro') onIntroSkipped();
+            refreshPill();
+        }
+        function check() {
+            if (video.seeking || video.readyState < 2) return;
+            if (video.currentTime >= target - 1 && (!wasPlaying || video.currentTime > target + 0.1)) finishJump(true);
+        }
+        var timer = setTimeout(function () {
+            if (video.ended || document.hidden || (!video.seeking && video.readyState >= 2 && video.paused)) {
+                finishJump(video.currentTime >= target - 1);
+                return;
+            }
+            finishJump(false);
+            if (window.player && playArg) {
+                resumeAt = origin;
+                _resumed = false;
+                player.play(playArg, { key: (meta && meta.key) || '' });
+            }
+        }, 10000);
+        video.addEventListener('timeupdate', check);
+        video.addEventListener('seeked', check);
+        try {
+            video.currentTime = target;
+            if (wasPlaying && video.paused) togglePlay();
+        } catch (e) { finishJump(false); }
     }
 
     /* The OSD button only exists while a segment is playing, so it always names
@@ -340,10 +374,133 @@
         ctrlSkipEl.setAttribute('data-skip', type || '');
     }
 
+    /* ── Netflix-style "Pular abertura" + "Marcar abertura" ──────────────────
+       ES5 port of MonsFlix Android's IntroPromptState (same rules on both):
+       · the pop-up appears ONCE per episode, while playing, as the intro starts,
+         stays POPUP_DURATION_MS and hides itself;
+       · it is re-armed only if the intro times change (a database answer or a
+         mark arriving late, e.g. a cold open where the intro starts at 1:35);
+       · with the controls open (any key) Skip intro is offered anywhere before
+         the intro ends; once the intro was skipped it is not offered again;
+       · the discreet stopwatch ("Marcar abertura") shows with the pop-up, with
+         the controls during the first 6 min / up to 1 min after the intro, and
+         for 1 full minute after the jump so a wrong time can be fixed.
+       Other segment types (recap, ending, credits) keep the always-on pill. */
+    var POPUP_DURATION_MS = 5000;
+    var MARK_GRACE_AFTER_SKIP_MS = 60000;
+    var MARK_MIN_POS_SEC = 360;
+    var introPrompt = { start: -1, end: -1, popupShown: false, popupHideAt: 0, skipped: false, skippedAt: 0 };
+
+    function isEpisodePlayback() {
+        var m = skipMeta || meta || {};
+        return m.type === 'episode' || !!m.series_id;
+    }
+
+    /* Mirrors setIntroWindow(): a changed window re-arms the pop-up. */
+    function syncIntroWindow() {
+        var seg = SkipSegments.get('intro');
+        var s = seg ? seg.start : -1, e = seg ? seg.end : -1;
+        if (s !== introPrompt.start || e !== introPrompt.end) {
+            introPrompt.start = s;
+            introPrompt.end = e;
+            introPrompt.popupShown = false;
+            introPrompt.popupHideAt = 0;
+        }
+    }
+
+    /* skip.js decides the window (it allows a short lead-in for IPTV encodes). */
+    function inIntroWindow() {
+        if (introPrompt.skipped || !(introPrompt.end > introPrompt.start)) return false;
+        return SkipSegments.activeAt(video.currentTime).indexOf('intro') >= 0;
+    }
+
+    function introPopupVisible(now) {
+        return introPrompt.popupHideAt > now && inIntroWindow();
+    }
+
+    /* Mirrors onPlayerState(): opens the 5 s window the first time it can. */
+    function tickIntroPopup(now) {
+        if (introPrompt.popupHideAt && now >= introPrompt.popupHideAt) introPrompt.popupHideAt = 0;
+        if (inIntroWindow()) {
+            if (!introPrompt.popupShown && !video.paused && video.duration > 0) {
+                introPrompt.popupShown = true;
+                introPrompt.popupHideAt = now + POPUP_DURATION_MS;
+            }
+        } else {
+            introPrompt.popupHideAt = 0;
+        }
+    }
+
+    function onIntroSkipped() {
+        introPrompt.skipped = true;
+        introPrompt.skippedAt = Date.now();
+        introPrompt.popupHideAt = 0;
+    }
+
+    /* Mirrors shouldShowSkipIntro(). */
+    function shouldShowSkipIntro(now) {
+        if (!isEpisodePlayback() || introPrompt.skipped) return false;
+        if (!(introPrompt.end > introPrompt.start)) return false;
+        if (inIntroWindow()) return true;
+        return osdVisible() && video.currentTime < introPrompt.end;
+    }
+
+    /* Mirrors shouldShowMarkIntro(), plus the full minute after the jump even
+       with the controls closed. */
+    function shouldShowMarkIntro(now) {
+        if (!isEpisodePlayback() || autoNextAt) return false;
+        var t = video.currentTime;
+        if (!introPrompt.skipped && introPopupVisible(now)) return true;
+        if (introPrompt.skipped && introPrompt.skippedAt &&
+            now - introPrompt.skippedAt <= MARK_GRACE_AFTER_SKIP_MS) return true;
+        if (!osdVisible()) return false;
+        if (introPrompt.skipped) return introPrompt.end > 0 && t <= introPrompt.end + MARK_GRACE_AFTER_SKIP_MS / 1000;
+        var endSec = introPrompt.end > 0 ? introPrompt.end : 0;
+        return t <= Math.max(endSec + MARK_GRACE_AFTER_SKIP_MS / 1000, MARK_MIN_POS_SEC);
+    }
+
+    var markEl = null;
+
+    function markIcon() {
+        if (markEl && markEl.parentNode) return markEl;
+        markEl = document.createElement('button');
+        markEl.id = 'skip-mark';
+        markEl.setAttribute('title', 'Marcar abertura');
+        markEl.setAttribute('aria-label', 'Marcar abertura');
+        markEl.style.cssText = 'position:fixed;right:2.5rem;bottom:14.5rem;z-index:45;' +
+            'display:none;padding:.45rem .8rem;border-radius:999px;' +
+            'border:1px solid rgba(255,255,255,0.22);background:rgba(18,20,28,0.55);' +
+            'color:rgba(255,255,255,0.8);font-family:inherit;font-size:.875rem;' +
+            'line-height:1;opacity:.75;cursor:pointer;';
+        markEl.innerHTML =
+            '<svg width="18" height="18" viewBox="0 0 24 24" style="vertical-align:middle;margin-right:.4rem" ' +
+            'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+            '<circle cx="12" cy="14" r="7"/><path d="M12 14V10.5M10 3h4M12 3v4M18.5 7.5l1.5-1.5"/></svg>' +
+            '<span style="vertical-align:middle">Marcar abertura</span>';
+        /* Same as MonsFlix's onMarkClicked(): drop the pop-up, open the marking UI
+           (here the Pulos menu: mark start/end now, or clear back to automatic). */
+        markEl.addEventListener('click', function () {
+            introPrompt.popupHideAt = 0;
+            showOsd();
+            openSkipMenu();
+        });
+        document.body.appendChild(markEl);
+        return markEl;
+    }
+
+    function refreshMarkIcon(now) {
+        if (shouldShowMarkIntro(now)) markIcon().style.display = '';
+        else if (markEl) markEl.style.display = 'none';
+    }
+
     /* Re-evaluated on timeupdate, which fires several times a second — cheap
        because everything it calls is arithmetic on currentTime. */
     function refreshPill() {
-        if (!skipReady()) return;
+        if (!skipReady() || !introPrompt) return;
+        var now = Date.now();
+        syncIntroWindow();
+        tickIntroPopup(now);
+        refreshMarkIcon(now);
 
         if (autoNextAt) {
             var left = Math.max(0, Math.ceil((autoNextAt - Date.now()) / 1000));
@@ -353,13 +510,22 @@
         }
         if (skipPending) return;
 
+        /* Automatic skipping reads the strict window, never the controls-open one,
+           so it cannot jump over a cold open. */
         var prefs = SkipSegments.prefs();
         var active = SkipSegments.activeAt(video.currentTime);
-        var first = null;
         for (var i = 0; i < active.length; i++) {
             var type = active[i];
-            if (prefs[SKIP_PREF[type]] && !autoSkipped[type]) { skipActive(type); return; }
-            if (first === null) first = type;
+            var segment = SkipSegments.get(type);
+            if (segment && !segment.manualOnly && video.currentTime >= segment.start && !video.paused && prefs[SKIP_PREF[type]] && !autoSkipped[type]) { skipActive(type); return; }
+        }
+
+        var shown = SkipSegments.activeAt(video.currentTime, osdVisible());
+        var first = null;
+        for (var j = 0; j < shown.length; j++) {
+            if (shown[j] === 'intro' && !shouldShowSkipIntro(now)) continue;
+            first = shown[j];
+            break;
         }
 
         setSkipButton(first);
@@ -388,9 +554,103 @@
         pillTimer = setInterval(refreshPill, 250);
     });
 
-    video.addEventListener('seeked', function () { skipPending = false; });
+
     video.addEventListener('loadedmetadata', loadSkipSegments);
     video.addEventListener('durationchange', loadSkipSegments);
+    video.addEventListener('playing', loadSkipSegments);
+
+    /* ── Series intro auto-learning (for doramas / series absent from community DBs) ──
+       Learns ONCE per series when the viewer manually skips past the opening in the
+       first 3 minutes (from <= 180s, landing <= 210s) and keeps watching for 12s.
+       Once saved (or after the intro is skipped), auto-learning locks so later
+       manual seeks in the episode can never overwrite the saved intro. */
+    var _learnBurst = null;
+    var _lastPlayPos = 0;
+    function cancelLearnBurst() {
+        if (_learnBurst && _learnBurst.timer) clearTimeout(_learnBurst.timer);
+        _learnBurst = null;
+    }
+    function canAutoLearnIntro() {
+        if (skipPending || !skipReady() || !isEpisodePlayback() || !SkipSegments.loaded()) return false;
+        if (introPrompt && introPrompt.skipped) return false;
+        if (resumeAt > 0 && !_resumed) return false;
+        if (SkipSegments.hasDatabaseMatch && SkipSegments.hasDatabaseMatch('intro')) return false;
+        if (SkipSegments.fixFor && SkipSegments.fixFor('intro')) return false;
+        if (SkipSegments.hasLearned && SkipSegments.hasLearned('intro')) return false;
+        return true;
+    }
+    video.addEventListener('timeupdate', function () {
+        if (!video.seeking && !skipPending && isFinite(video.currentTime)) {
+            _lastPlayPos = video.currentTime;
+        }
+    });
+    video.addEventListener('seeking', function () {
+        if (!canAutoLearnIntro()) { cancelLearnBurst(); return; }
+        var curPos = _lastPlayPos;
+        if (!_learnBurst) {
+            if (curPos >= 0 && curPos <= 180) {
+                _learnBurst = { from: curPos, to: video.currentTime, timer: null };
+            }
+        } else {
+            if (_learnBurst.timer) { clearTimeout(_learnBurst.timer); _learnBurst.timer = null; }
+            _learnBurst.to = video.currentTime;
+        }
+    });
+    video.addEventListener('seeked', function () {
+        if (!_learnBurst) return;
+        if (!canAutoLearnIntro() || !SkipSegments.recordLearned) { cancelLearnBurst(); return; }
+        var to = video.currentTime;
+        var from = _learnBurst.from;
+        var delta = to - from;
+        if (!(delta >= 30 && delta <= 180) || to > 210 || from > 180) {
+            cancelLearnBurst();
+            return;
+        }
+        _learnBurst.to = to;
+        if (_learnBurst.timer) clearTimeout(_learnBurst.timer);
+        _learnBurst.timer = setTimeout(function () {
+            var b = _learnBurst;
+            _learnBurst = null;
+            if (!b || video.paused || video.seeking || !canAutoLearnIntro() || !SkipSegments.recordLearned) return;
+            if (Math.abs(video.currentTime - (b.to + 12)) > 15) return;
+            var start = b.from <= 15 ? 0 : b.from;
+            var saved = SkipSegments.recordLearned('intro', start, b.to);
+            if (saved) {
+                flashNote('Abertura aprendida (' + clockText(saved.start) + ' → ' + clockText(saved.end) + ') para os próximos episódios');
+                refreshPill();
+            }
+        }, 12000);
+    });
+
+    /* ── Subtitle cue scanner for intro/outro detection ─────────────────────── */
+    var _subsScannedFor = '';
+    function scanSubtitlesForSkip() {
+        if (!skipReady() || !SkipSegments.analyzeCues || !SkipSegments.loaded() || !isEpisodePlayback()) return;
+        if (SkipSegments.hasDatabaseMatch && SkipSegments.hasDatabaseMatch('intro')) return;
+        var tracks = video && video.textTracks;
+        if (!tracks || !tracks.length) return;
+        for (var i = 0; i < tracks.length; i++) {
+            var tr = tracks[i];
+            if (!tr || !tr.cues || tr.cues.length < 3) continue;
+            var sig = String((skipMeta && skipMeta.id) || '') + ':' + i + ':' + tr.cues.length;
+            if (_subsScannedFor === sig) return;
+            _subsScannedFor = sig;
+            if (SkipSegments.analyzeCues(tr.cues)) {
+                refreshPill();
+            }
+            return;
+        }
+    }
+    if (video && video.textTracks && video.textTracks.addEventListener) {
+        video.textTracks.addEventListener('addtrack', function () {
+            setTimeout(scanSubtitlesForSkip, 1500);
+            setTimeout(scanSubtitlesForSkip, 4500);
+        });
+    }
+    video.addEventListener('loadeddata', function () {
+        setTimeout(scanSubtitlesForSkip, 2000);
+        setTimeout(scanSubtitlesForSkip, 6000);
+    });
 
     function pillVisible() { return !!(pillEl && pillEl.className === 'pill-visible' && pillAction); }
 
@@ -412,17 +672,45 @@
        sampled. Continue Watching shows the newest 20; keeping a few times that
        is plenty, and the oldest go first. */
     var PROGRESS_MAX = 80;
-    function saveProgress(finished) {
-        if (!meta || !meta.key) return;
-        var dur = video.duration, pos = video.currentTime;
+    var leaving = false, lastPosition = null;
+    function capturePosition() {
+        if (!skipPending && !video.seeking && isFinite(video.duration) && video.duration > 0 &&
+            isFinite(video.currentTime) && video.currentTime > 0) {
+            lastPosition = { pos: video.currentTime, dur: video.duration };
+        }
+    }
+    function leavePlayer() {
+        if (leaving) return;
+        try { saveProgress(video.ended, true); } catch (err) { console.warn('Progress save failed'); }
+        leaving = true;
+    }
+    function saveProgress(finished, flush) {
+        if (leaving || !meta || !meta.key || (skipPending && !flush)) return;
+        if (video.ended) finished = true;
+        capturePosition();
+        if (!lastPosition) return;
+        var dur = lastPosition.dur, pos = lastPosition.pos;
         if (!isFinite(dur) || dur <= 0) return;
         var all = Store.get('vod_progress', {}) || {};
+        var isEp = meta.type === 'episode' && meta.series_id;
+        var inheritedIcon = meta.icon || '';
+        if (isEp) {
+            var sid = String(meta.series_id);
+            for (var ek in all) {
+                if (!Object.prototype.hasOwnProperty.call(all, ek)) continue;
+                var prev = all[ek];
+                if (prev && prev.type === 'episode' && String(prev.series_id || '') === sid) {
+                    if (!inheritedIcon && prev.icon) inheritedIcon = prev.icon;
+                    if (ek !== meta.key) delete all[ek];
+                }
+            }
+        }
         if (finished || pos / dur > 0.95) {
             delete all[meta.key];                 // drop finished titles
-        } else if (pos > 10) {
+        } else if (pos > 5) {
             all[meta.key] = {
                 key: meta.key, type: meta.type, id: meta.id, ext: meta.ext,
-                name: meta.name, icon: meta.icon,
+                name: meta.name, series_name: meta.series_name || '', icon: inheritedIcon,
                 series_id: meta.series_id, season: meta.season, episode: meta.episode,
                 pos: pos, dur: dur, ts: Date.now()
             };
@@ -439,27 +727,21 @@
         Store.set('vod_progress', all);
         if (window.MonsServerSync) {
             var nextEp = (window.Episodes && typeof Episodes.nextInfo === 'function') ? Episodes.nextInfo() : null;
-            MonsServerSync.recordProgress(meta, pos, dur, !!finished, !!finished, nextEp);
+            MonsServerSync.recordProgress(meta, pos, dur, !!finished, !!finished || !!flush, nextEp);
         }
     }
     video.addEventListener('timeupdate', function () {
+        if (skipReady() && !SkipSegments.loaded() && isFinite(video.duration) && video.duration > 0) loadSkipSegments();
         var now = Date.now();
+        capturePosition();
         if (now - _lastSave > 5000) { _lastSave = now; saveProgress(false); }
     });
-    video.addEventListener('pause', function () {
-        saveProgress(false);
-        if (window.MonsServerSync && meta && isFinite(video.duration) && video.duration > 0) {
-            var nextEp = (window.Episodes && typeof Episodes.nextInfo === 'function') ? Episodes.nextInfo() : null;
-            MonsServerSync.recordProgress(meta, video.currentTime, video.duration, false, true, nextEp);
-        }
-    });
-    video.addEventListener('ended', function () { saveProgress(true); });
-    window.addEventListener('pagehide', function () {
-        saveProgress(false);
-        if (window.MonsServerSync && meta && isFinite(video.duration) && video.duration > 0) {
-            var nextEp = (window.Episodes && typeof Episodes.nextInfo === 'function') ? Episodes.nextInfo() : null;
-            MonsServerSync.recordProgress(meta, video.currentTime, video.duration, false, true, nextEp);
-        }
+    video.addEventListener('pause', function () { saveProgress(video.ended, true); });
+    video.addEventListener('ended', function () { saveProgress(true, true); });
+    window.addEventListener('pagehide', leavePlayer);
+    window.addEventListener('pageshow', function () { leaving = false; });
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) saveProgress(video.ended, true);
     });
 
     /* ── OSD show / auto-hide ────────────────────────────────────────────── */
@@ -469,16 +751,18 @@
         osd.classList.remove('osd-hidden');
         clearTimeout(osdTimer);
         osdTimer = setTimeout(hideOsd, 4000);
+        refreshPill();           // brings a timed-out skip pill back with the controls
     }
     function hideOsd() {
         if (osd && !video.paused) osd.classList.add('osd-hidden');
+        refreshPill();
     }
     function osdVisible() { return osd && !osd.classList.contains('osd-hidden'); }
 
     /* ── Controls ────────────────────────────────────────────────────────── */
     /* No mute button: TV remotes all have a dedicated mute key, and the volume
        is the TV's, not the app's. */
-    var controls = ['ctrl-rewind', 'ctrl-play', 'ctrl-forward', 'ctrl-skip', 'ctrl-next', 'ctrl-audio', 'ctrl-subs', 'ctrl-speed', 'ctrl-skip-menu', 'ctrl-fullscreen']
+    var controls = ['ctrl-rewind', 'ctrl-play', 'ctrl-forward', 'ctrl-skip', 'ctrl-prev', 'ctrl-next', 'ctrl-audio', 'ctrl-subs', 'ctrl-speed', 'ctrl-skip-menu', 'ctrl-fullscreen']
         .map(function (id) { return document.getElementById(id); })
         .filter(Boolean);
 
@@ -490,6 +774,8 @@
        out of the focus array can't come back. Navigation skips hidden controls,
        so an invisible entry costs nothing. */
     function syncNextButton() {
+        var previous = document.getElementById('ctrl-prev');
+        if (previous) previous.style.display = window.Episodes && Episodes.hasPrevious() ? '' : 'none';
         var nextBtn = document.getElementById('ctrl-next');
         if (!nextBtn) return;
         var has = (typeof Episodes !== 'undefined') && Episodes.hasNext();
@@ -557,6 +843,7 @@
             case 'ctrl-rewind':      seek(-10);         break;
             case 'ctrl-play':        togglePlay();      break;
             case 'ctrl-forward':     seek(30);          break;
+            case 'ctrl-prev':        cancelAutoNext(); Episodes.playPrevious(); break;
             case 'ctrl-next':        cancelAutoNext(); Episodes.playNext(); break;
             case 'ctrl-skip':        skipActive(el.getAttribute('data-skip') || undefined); break;
             case 'ctrl-skip-menu':   openSkipMenu();    break;
@@ -786,8 +1073,17 @@
 
         subsOptions.push({ kind: 'header', label: 'Este episódio', sep: true });
         if (SkipSegments.loaded() && !SkipSegments.sources()) {
-            subsOptions.push({ kind: 'note', label:
-                'Nenhuma base de tempos respondeu para este episódio. Você pode marcar os tempos abaixo.' });
+            var curIntro = SkipSegments.get('intro');
+            if (curIntro && curIntro.src === 'learned') {
+                subsOptions.push({ kind: 'note', label:
+                    'Abertura aprendida automaticamente para esta série (' + clockText(curIntro.start) + ' → ' + clockText(curIntro.end) + ').' });
+            } else if (curIntro && curIntro.src === 'subs') {
+                subsOptions.push({ kind: 'note', label:
+                    'Abertura detectada pela legenda (' + clockText(curIntro.start) + ' → ' + clockText(curIntro.end) + ').' });
+            } else {
+                subsOptions.push({ kind: 'note', label:
+                    'Nenhuma base respondeu. Avance a abertura uma vez ou marque o fim abaixo para aprender na série.' });
+            }
         }
         SkipSegments.TYPES.forEach(function (type) {
             var seg = SkipSegments.get(type);
@@ -798,7 +1094,7 @@
             subsOptions.push({ kind: 'action',
                 label: name + ' · fim: ' + (seg ? clockText(seg.end) : '—') + '  (marcar agora)',
                 action: 'skip-end:' + type });
-            if (SkipSegments.fixFor(type)) {
+            if (SkipSegments.fixFor(type) || (seg && seg.src === 'learned')) {
                 subsOptions.push({ kind: 'action', label: 'Limpar a marcação de ' + name.toLowerCase(),
                     action: 'skip-clear:' + type });
             }
@@ -1230,6 +1526,8 @@
     }
 
     function goBack() {
+        if (leaving) return;
+        leavePlayer();
         try { player.destroyHls(); } catch (e) {}
         try { video.pause(); } catch (e) {}
         /* Opened from Luma: BACK goes to LG-IPTV's home screen, never to an earlier title that

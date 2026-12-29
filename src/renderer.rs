@@ -1812,6 +1812,11 @@ impl Renderer {
         let frame = self.frame;
         let started = Instant::now();
         let loaded = !self.textures.contains_key(path);
+        // These keys are fetched asynchronously. A missing texture must not
+        // become a cached file-open failure while transitioning between themes.
+        if loaded && crate::tmdb_images::is_remote_texture(path) {
+            return None;
+        }
         let entry = self.textures.entry(path.to_owned()).or_insert_with(|| {
             let decoded = match crate::preload::take(path) {
                 Some(Some(image)) => Ok(image),
@@ -1852,12 +1857,13 @@ impl Renderer {
         let scale = (rect.w / width).max(rect.h / height);
         let shown_w = rect.w / (width * scale);
         let shown_h = rect.h / (height * scale);
-        let uv = [
-            (1. - shown_w) / 2.,
-            (1. - shown_h) / 2.,
-            (1. + shown_w) / 2.,
-            (1. + shown_h) / 2.,
-        ];
+        let anchor = if crate::tmdb_images::is_hero(path) && rect.w > rect.h * 2.5 {
+            0.27
+        } else {
+            0.5
+        };
+        let top = (1. - shown_h) * anchor;
+        let uv = [(1. - shown_w) / 2., top, (1. + shown_w) / 2., top + shown_h];
         let opaque = texture_opaque && tint[3] >= 1.;
         let hole = if opaque {
             self.fill_interior(rect, radius).map(Hole::Opaque)

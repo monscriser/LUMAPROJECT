@@ -4,9 +4,29 @@ Launcher nativo em Rust/SDL2 para Smart TVs LG webOS (fork de [ecklf/lg-luma](ht
 
 > **Privacidade:** Nenhuma credencial pessoal de IPTV, token, chave de pareamento, servidor privado ou localização pessoal está incluída neste repositório ou na release.
 
+[Baixar o MonsLuma 0.4.5](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.5/com.monsluma_0.4.5_arm.ipk) · [Baixar o LG-IPTV 1.0.35](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.5/com.sharktie.iptv_custom_1.0.35_all.ipk)
+
 ---
 
-## Capturas de Tela (TVs reais webOS 5 e webOS 25)
+## MonsLuma 0.4.5
+
+Em **Ajustes → Temas**, escolha Geada, Maré, Estação, Horizonte, Pulso, Florada, Brasa ou Coral.
+
+- Geada, Maré e Estação ajustam a dock conforme os apps disponíveis. Use as setas e OK para acessar brilho, recentes e favoritos. Os atalhos do controle continuam disponíveis.
+- Horizonte usa a última série assistida no LG-IPTV como destaque quando há imagem disponível.
+- Pulso, Florada, Brasa e Coral exibem destaques da semana com acesso ao player. No Coral, a troca aguarda o banner horizontal e o texto de Ajustes fica visível. O botão Ao vivo abre a lista de canais.
+
+## LG-IPTV 1.0.35
+
+- Volte ao episódio anterior ou avance pelo player. Ao sair com Voltar, o player grava o progresso.
+- Navegue pelas temporadas em ordem com as setas. A versão inclui correções nas capas, na sincronização do catálogo e no botão Pular abertura. Os intervalos dependem dos dados disponíveis para cada episódio.
+- Os dois aplicativos consultam este repositório para buscar atualizações.
+
+Instale os dois IPKs para usar a integração completa. Configure sua fonte de conteúdo no player e o acesso ao TMDB no launcher. Os pacotes não incluem uma assinatura de IPTV.
+
+[Documentação do player](lg-iptv/readme.md)
+
+## Capturas históricas de versões anteriores
 
 ### Home com Cor Adaptativa por Região (webOS 5 — wallpaper claro / neve)
 ![Home webOS 5 com cor adaptativa](docs/screenshots/01-home.png)
@@ -23,23 +43,6 @@ Launcher nativo em Rust/SDL2 para Smart TVs LG webOS (fork de [ecklf/lg-luma](ht
 | Botão Pular Abertura | Pós-Pulo | Menu Pulos (Manual) |
 |---|---|---|
 | ![Pular Abertura](docs/screenshots/06-iptv-skip-pill.png) | ![Pós-Pulo](docs/screenshots/07-iptv-after-skip.png) | ![Menu Pulos](docs/screenshots/08-iptv-pulos-menu.png) |
-
----
-
-## Principais Funcionalidades
-
-### MonsLuma (Launcher Home)
-- **Barra superior limpa:** `Animes · Doramas · Séries · Filmes · Novidades da Semana · 🔍`.
-- **Cores adaptativas independentes por região:** amostra automaticamente o brilho do wallpaper ativo (online, upload ou embutido) separadamente para **Data/Saudação** e **Clima**, alternando entre tinta escura (`#11151C`) em fundos claros e branca em fundos escuros sem caixas opacas.
-- **Soneca com cancelamento em 1 clique (`×`):** botão compacto `×` ao lado da pílula da Soneca na Home (e linha *Desligar soneca* em *Configurações → Sistema*).
-- **Aba Doramas (`Doramas na Netflix`)** e **Novidades da Semana:** cruzamento real dos últimos 7 dias no Brasil (**JustWatch GraphQL** + **TMDB**) contra o catálogo IPTV Xtream, exibindo apenas títulos disponíveis no IPTV.
-- **Favoritos em 4 categorias (`Animes`, `Doramas`, `Séries`, `Filmes`):** reclassificação automática via TMDB `/tv/{id}` para manter animes (ex.: *One Piece*) e doramas na linha correta, sem duplicações, e retorno gradual nível por nível no botão Voltar.
-- **Wallpapers Estáticos Online (`Configurações → Plano de fundo → Wallpapers Online`):** 6 categorias (*Natureza*, *Cidades*, *Espaço*, *Abstratos*, *Minimalistas*, *Apple*), limite de 10 MB, conversão para JPEG 1920×1080 16:9 compatível com webOS 5 e uso 100% offline.
-- **Boot otimizado no webOS 25** e compatibilidade total com **webOS 5**.
-
-### LG-IPTV Customizado (`lg-iptv/`)
-- **Pular abertura/encerramento automático multi-API:** IntroDB, SkipDB, TheIntroDB, AniSkip (via Jikan/AniList) e Cinemeta, mantendo a marcação manual no menu **Pulos**.
-- **Recentes e Continue** integrados ao launcher.
 
 ---
 

@@ -610,7 +610,9 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
     }
     out.draw.push(Draw::EdgeFade(None));
     out.draw.push(Draw::Clip(None));
-    header(&mut out, state, assets, now);
+    if !state.cinema_home() {
+        header(&mut out, state, assets, now);
+    }
     if state.iptv_search.open {
         iptv_search_view(&mut out, state, assets);
     }
@@ -734,14 +736,8 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
 
 fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
     let language = state.preferences.language;
-    let clock = language.clock(
-        now,
-        state.preferences.hour_24,
-        state.preferences.show_seconds,
-    );
-    // An exact-width box can wrap the last digit onto a hidden second line
-    // after padding subtraction or tiny font-metric rounding differences.
-    let clock_width = assets.width(&clock, text(24., 550, -0.02)).ceil() + 1. + 48.;
+    let station = state.page == Page::Home && state.preferences.home_theme == "estacao";
+    let geada = state.page == Page::Home && state.preferences.home_theme == "geada";
     let inputs: Vec<_> = state
         .inventory
         .inputs
@@ -759,11 +755,12 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         .collect();
     let bar_width = tab_widths.iter().sum::<f32>() + 8. * tab_widths.len() as f32 + 64.;
     let bar_x = 960. - bar_width / 2.;
-    let available = bar_x - 24. - 84.;
+    let origin = 96.;
+    let available = bar_x - 16. - origin;
     let max_width = ((available - inputs.len().saturating_sub(1) as f32 * 10.)
         / inputs.len().max(1) as f32)
         .min(240.);
-    let mut x = 84.;
+    let mut x = origin;
     for input in inputs {
         let target = Target::Input(input.id.clone());
         let title = state.preferences.input_title(input);
@@ -816,18 +813,28 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         x += width + 10.;
     }
     let bar = Rect::new(bar_x, 48., bar_width, 64.);
-    out.glass(bar, 32.);
+    if !station && state.home_clock_dark {
+        out.shape(bar, 32., c(0x071123, 0.62));
+    }
     let mut x = bar_x + 8.;
     for (index, label) in tab_labels.iter().enumerate() {
         let target = Target::Nav(index);
         let width = tab_widths[index];
-        let rect = Rect::new(x, 56., width, 48.);
+        let rect = if station {
+            Rect::new(58., 298. + index as f32 * 88., 292., 66.)
+        } else {
+            Rect::new(x, 56., width, 48.)
+        };
         let focused = state.focus == target;
         let active = state.page_index() == index;
         if focused {
             out.pill(rect, true, false);
         } else if active {
-            out.shape(rect, 24., c(0xffffff, 0.16));
+            out.shape(
+                Rect::new(rect.center().0 - 23., rect.y + 49., 46., 4.),
+                2.,
+                c(if geada { 0x9fe3ff } else { 0xffb29b }, 1.),
+            );
         }
         let foreground = if focused {
             c(0x242424, 1.)
@@ -846,119 +853,249 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         out.control(target, rect, false);
         x += width + 8.;
     }
-    let search = Rect::new(x, 56., 48., 48.);
+    let search = Rect::new(if station { 1496. } else { x }, 56., 48., 48.);
     out.icon(assets, "search", search.inset(12.), WHITE);
     if state.focus == Target::UniversalSearch {
         out.border(search, 24., 2., WHITE);
     }
     out.control(Target::UniversalSearch, search, false);
-    let (target, rect, label) = (
-        Target::SettingsMenu,
-        Rect::new(1836. - clock_width, 48., clock_width, 64.),
-        clock,
-    );
-    out.glass(rect, 32.);
-    let clock_fg = if state.home_clock_dark {
-        c(0x11151c, 0.95)
-    } else {
-        WHITE
-    };
-    if state.focus == target {
-        out.border(rect.inset(-4.), 36., 2., clock_fg);
-    }
-    out.text(
-        label,
-        Rect::new(
-            rect.x + 24.,
-            rect.y + (rect.h - 28.8) / 2.,
-            rect.w - 48.,
-            28.8,
-        ),
-        text(24., 550, -0.02),
-        clock_fg,
-        true,
-    );
-    // The clock is the last header control.
-    out.control(target, rect, false);
-}
-
-/// Energy saving and the screen-off timer, right-aligned under the app dock on Home.
-fn dock_status_pills(out: &mut Scene, state: &State, assets: &Assets) {
-    let language = state.preferences.language;
-    let energy_state = if state.energy_saving_busy {
-        "…"
-    } else if state.preferences.energy_saving_restore_mode.is_some() {
-        language.t("stateOn")
-    } else {
-        language.t("stateOff")
-    };
-    let energy_label = format!("{}: {energy_state}", language.t("energySaving"));
-    // The name alone while no timer runs; the minutes left, counting down, once one does.
-    let timer_name = language.t("screenOffTimer");
-    let timer_label = match state.screen_off_value() {
-        Some(value) => format!("{timer_name}: {value}"),
-        None => timer_name.to_owned(),
-    };
-    let style = text(20.8, 550, -0.02);
-    // The glass ends 24 px below the tiles and the pills sit 8 px under that edge. The pair is
-    // centred on the screen, not on the dock, so it lines up with the middle of the TV.
-    let timer_active = state.screen_off_remaining().is_some();
-    let cancel_label = "×".to_owned();
-    let top = state.dock_y() + FACE_HEIGHT + 24. + 8.;
-    let timer_width = assets.width(&timer_label, style).ceil() + 56.;
-    let energy_width = assets.width(&energy_label, style).ceil() + 56.;
-    let cancel_width = if timer_active { 40. } else { 0. };
-    let total_width = if timer_active {
-        energy_width + 12. + timer_width + 8. + cancel_width
-    } else {
-        energy_width + 12. + timer_width
-    };
-    let start = 960. - total_width / 2.;
-    let energy_rect = Rect::new(start, top, energy_width, 36.);
-    let timer_rect = Rect::new(start + energy_width + 12., top, timer_width, 36.);
-    let mut pills = vec![
-        (
-            Target::Setting(crate::state::ENERGY_SAVING_SETTING),
-            energy_rect,
-            energy_label,
-            false,
-        ),
-        (
-            Target::Setting(crate::state::SCREEN_OFF_SETTING),
-            timer_rect,
-            timer_label,
-            false,
-        ),
-    ];
-    if timer_active {
-        let cancel_rect = Rect::new(timer_rect.x + timer_rect.w + 8., top, cancel_width, 36.);
-        pills.push((
-            Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING),
-            cancel_rect,
-            cancel_label,
-            true,
-        ));
-    }
-    for (target, rect, label, compact) in pills {
-        let focused = state.focus == target;
-        out.pill(rect, focused, false);
-        let foreground = if focused { c(0x242424, 1.) } else { WHITE };
-        let pad = if compact { 4. } else { 28. };
-        let label_style = if compact { text(24., 650, 0.) } else { style };
+    if !geada {
+        let clock = language.clock(
+            now,
+            state.preferences.hour_24,
+            state.preferences.show_seconds,
+        );
         out.text(
-            label,
-            Rect::new(
-                rect.x + pad,
-                rect.y + (rect.h - 28.8) / 2.,
-                rect.w - pad * 2.,
-                28.8,
-            ),
-            label_style,
-            foreground,
+            clock,
+            Rect::new(1552., 60., 208., 46.),
+            text(30., 550, -0.02),
+            WHITE,
             true,
         );
+    }
+    let rect = Rect::new(1764., 48., 64., 64.);
+    if state.focus == Target::SettingsMenu {
+        out.ring(rect, 32.);
+    }
+    out.icon(assets, "settings", rect.inset(16.), WHITE);
+    out.control(Target::SettingsMenu, rect, false);
+}
+
+/// The quick actions column uses the same targets for the pointer, OK and the TV shortcuts.
+fn dock_status_pills(out: &mut Scene, state: &State, assets: &Assets) {
+    let language = state.preferences.language;
+    if state.preferences.home_theme != "geada" {
+        return horizontal_actions(out, state, assets);
+    }
+    let y = state.dock_y() + 61.;
+    let start = out.draw.len();
+    let grid = Rect::new(state.grid_button_x(), y - 43., 86., 86.);
+    let selected = state.focus == Target::HomeApps;
+    out.pill(grid, selected, false);
+    out.icon(
+        assets,
+        "grid",
+        grid.inset(25.),
+        if selected { c(0x11151c, 1.) } else { WHITE },
+    );
+    out.control(Target::HomeApps, grid, false);
+
+    let timer = language.t("screenOffTimer");
+    let timer_label = state
+        .screen_off_value()
+        .map_or_else(|| timer.to_owned(), |v| format!("{timer} {v}"));
+    let mut buttons = vec![
+        (
+            Target::Setting(ENERGY_SAVING_SETTING),
+            "weather-sun",
+            state.dimmer_title().to_owned(),
+        ),
+        (
+            Target::HomeRecents,
+            "clock",
+            language.t("tabRecents").to_owned(),
+        ),
+        (
+            Target::HomeFavorites,
+            "heart",
+            language.t("tmdbFavoritesTitle").to_owned(),
+        ),
+        (Target::Setting(SCREEN_OFF_SETTING), "power", timer_label),
+    ];
+    if state.screen_off_remaining().is_some() {
+        buttons.push((
+            Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING),
+            "close",
+            String::new(),
+        ));
+    }
+    let style = text(24., 550, -0.02);
+    let panel = Rect::new(
+        1558.,
+        if buttons.len() > 4 { 172. } else { 244. },
+        278.,
+        54. + 72. * buttons.len() as f32,
+    );
+    out.shape(panel, 34., c(0x071525, 0.83));
+    out.border(panel, 34., 1.5, c(0xd2efff, 0.24));
+    for (i, (target, icon, label)) in buttons.into_iter().enumerate() {
+        let x = panel.x + 14.;
+        let y = panel.y + 52. + 72. * i as f32 + if i == 0 { 0. } else { 20. };
+        let rect = Rect::new(x, y - 31., 250., 62.);
+        let focused = state.focus == target;
+        let ink = if focused { c(0x071526, 1.) } else { WHITE };
+        if focused {
+            out.pill(rect, true, false);
+        }
+        let ix = if label.is_empty() {
+            rect.center().0 - 14.
+        } else {
+            x + 19.
+        };
+        out.icon(assets, icon, Rect::new(ix, y - 14., 28., 28.), ink);
+        let (name, fitted) = assets.fit_line(&label, style, 174., 15.);
+        let h = fitted.size * fitted.line_height;
+        out.text(
+            name,
+            Rect::new(x + 64., y - h / 2., 174., h),
+            fitted,
+            ink,
+            false,
+        );
+        if i == 0 {
+            let level = if state.energy_saving_busy {
+                "..."
+            } else {
+                state.dimmer_level_label()
+            };
+            out.text(
+                level,
+                Rect::new(x + 64., y + 32., 178., 26.),
+                text(17., 500, 0.),
+                c(0xbddff5, 1.),
+                false,
+            );
+        }
         out.control(target, rect, false);
     }
+    out.fade(start, 1. - state.drawer_progress(), 1.);
+}
+
+fn horizontal_actions(out: &mut Scene, state: &State, assets: &Assets) {
+    let language = state.preferences.language;
+    let y = state.dock_y() + 61.;
+    let start = out.draw.len();
+    out.shape(Rect::new(96., y - 101., 1728., 1.), 0., c(0xffffff, 0.23));
+    let station = state.preferences.home_theme == "estacao" || state.dock_apps().len() > 4;
+    let grid = Rect::new(state.grid_button_x(), y - 43., 86., 86.);
+    let selected = state.focus == Target::HomeApps;
+    out.pill(grid, selected, false);
+    out.icon(
+        assets,
+        "grid",
+        grid.inset(25.),
+        if selected { c(0x11151c, 1.) } else { WHITE },
+    );
+    out.control(Target::HomeApps, grid, false);
+
+    let timer = language.t("screenOffTimer");
+    let timer_label = state
+        .screen_off_value()
+        .map_or_else(|| timer.to_owned(), |v| format!("{timer} {v}"));
+    let mut buttons = vec![
+        (
+            Target::Setting(ENERGY_SAVING_SETTING),
+            "weather-sun",
+            state.dimmer_title().to_owned(),
+        ),
+        (
+            Target::HomeRecents,
+            "clock",
+            language.t("tabRecents").to_owned(),
+        ),
+        (
+            Target::HomeFavorites,
+            "heart",
+            language.t("tmdbFavoritesTitle").to_owned(),
+        ),
+        (Target::Setting(SCREEN_OFF_SETTING), "power", timer_label),
+    ];
+    if state.screen_off_remaining().is_some() {
+        buttons.push((
+            Target::Setting(crate::state::SCREEN_OFF_CANCEL_SETTING),
+            "close",
+            String::new(),
+        ));
+    }
+    let gap = 10.;
+    let style = text(23., 550, -0.02);
+    let widths: Vec<_> = buttons
+        .iter()
+        .map(|(_, _, label)| {
+            if label.is_empty() {
+                52.
+            } else {
+                assets.width(label, style).ceil() + 74.
+            }
+        })
+        .collect();
+    let available = (1824. - grid.x - grid.w - 12.).min(if station { 560. } else { 880. })
+        - gap * (widths.len() - 1) as f32;
+    let scale = (available / widths.iter().sum::<f32>()).min(1.);
+    let mut x = 1824. - widths.iter().sum::<f32>() * scale - gap * (widths.len() - 1) as f32;
+    for ((target, icon, label), width) in buttons.into_iter().zip(widths) {
+        let rect = Rect::new(x, y - 32., width * scale, 64.);
+        let focused = state.focus == target;
+        let ink = if focused { c(0x101921, 1.) } else { WHITE };
+        if focused {
+            out.pill(rect, true, false);
+        }
+        if station && !label.is_empty() {
+            out.icon(
+                assets,
+                icon,
+                Rect::new(rect.center().0 - 13., y - 27., 26., 26.),
+                ink,
+            );
+            let (name, fitted) = assets.fit_line(&label, style, rect.w - 8., 14.);
+            out.text(name, Rect::new(x, y + 2., rect.w, 28.), fitted, ink, true);
+        } else {
+            let ix = if label.is_empty() {
+                rect.center().0 - 12.
+            } else {
+                x + 18.
+            };
+            out.icon(assets, icon, Rect::new(ix, y - 12., 24., 24.), ink);
+            if !label.is_empty() {
+                let (name, fitted) = assets.fit_line(&label, style, rect.w - 66., 16.);
+                let h = fitted.size * fitted.line_height;
+                out.text(
+                    name,
+                    Rect::new(x + 54., y - h / 2., rect.w - 66., h),
+                    fitted,
+                    ink,
+                    false,
+                );
+            }
+        }
+        if target == Target::Setting(ENERGY_SAVING_SETTING) {
+            let level = if state.energy_saving_busy {
+                "…"
+            } else {
+                state.dimmer_level_label()
+            };
+            out.text(
+                level,
+                Rect::new(x - 18., y + 39., rect.w + 36., 26.),
+                text(18., 550, 0.),
+                c(0xffffff, 0.88),
+                true,
+            );
+        }
+        out.control(target, rect, false);
+        x += rect.w + gap;
+    }
+    out.fade(start, 1. - state.drawer_progress(), 1.);
 }
 
 fn corner_menu(out: &mut Scene, state: &State, assets: &Assets) {
@@ -1470,15 +1607,19 @@ fn brand_mark(out: &mut Scene, assets: &Assets, app: &App, rect: Rect, language:
 }
 
 fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
-    home_widgets(out, state, assets, now);
-    let peek = state.preferences.app_drawer_style == crate::model::AppDrawerStyle::Tvos;
-    if peek || state.drawer_visibility > 0. {
+    if state.cinema_home() {
+        return cinema_home(out, state, assets, now);
+    }
+    if state.preferences.home_theme == "geada" {
+        home_widgets(out, state, assets, now);
+    } else {
+        classic_widgets(out, state, assets, now);
+    }
+    if state.drawer_visibility > 0. {
         let controls = out.controls.len();
         let start = out.draw.len();
         library_grid(out, state, assets);
-        if !peek {
-            out.fade(start, state.drawer_content_alpha(), 1.);
-        }
+        out.fade(start, state.drawer_visibility, 1.);
         // The Home peek is decorative, including while the drawer settles closed.
         out.controls.truncate(controls);
     }
@@ -1527,8 +1668,131 @@ fn configured_widget_rect(state: &State, widget: HomeWidget, position: WidgetPos
 fn home_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
     let start = out.draw.len();
     let language = state.preferences.language;
+    let clock = language.clock(
+        now,
+        state.preferences.hour_24,
+        state.preferences.show_seconds,
+    );
+    let style = assets.fit_text(&clock, text(166., 350, -0.055).leading(1.1), 960.);
+    out.text(clock, Rect::new(480., 187., 960., 188.), style, WHITE, true);
+    if state.preferences.show_date {
+        let date = state.preferences.date_format.format(language, now);
+        out.text(
+            date,
+            Rect::new(480., 157., 960., 35.),
+            text(24., 500, 0.),
+            WHITE,
+            true,
+        );
+    }
+    let mut rail = 0;
+    let mut extra = 0;
+    let mut market = 0;
+    let rails = state
+        .preferences
+        .widgets()
+        .into_iter()
+        .filter(|w| {
+            w.kind().is_tmdb_widget()
+                && state.preferences.has_widget(*w)
+                && w.media() == Some(state.media)
+        })
+        .count();
+    let mut shelf = 838.;
+    if rails > 1 {
+        shelf = 801.;
+    }
+    out.shape(
+        Rect::new(0., shelf, 1920., 1080. - shelf),
+        0.,
+        c(0x06101f, 0.86),
+    );
+    out.shape(Rect::new(0., shelf, 1920., 1.), 0., c(0xbee6ff, 0.25));
     for widget in state.preferences.widgets() {
-        let cell = configured_widget_rect(state, widget, state.preferences.widget_position(widget));
+        let _cell =
+            configured_widget_rect(state, widget, state.preferences.widget_position(widget));
+        if !state.preferences.has_widget(widget) {
+            continue;
+        }
+        // Each content tab shows only its own TMDB rails.
+        if widget.media().is_some_and(|media| media != state.media) {
+            continue;
+        }
+        if matches!(widget.kind(), HomeWidget::Crypto | HomeWidget::Stocks) {
+            market_widget(
+                out,
+                state,
+                assets,
+                widget,
+                Rect::new(84., 160. + 125. * market as f32, 380., 115.),
+            );
+            market += 1;
+            continue;
+        }
+        if widget.kind().is_tmdb_widget() {
+            let step = if rails > 1 { 132. } else { 202. };
+            tmdb_widget(
+                out,
+                state,
+                assets,
+                widget,
+                Rect::new(72., shelf + 15. + rail as f32 * step, 1776., step),
+            );
+            rail += 1;
+            continue;
+        }
+        if widget.kind() == HomeWidget::Weather {
+            let config = state.preferences.weather_settings(widget);
+            let y = if widget == HomeWidget::Weather {
+                372.
+            } else {
+                extra += 1;
+                410. + (extra - 1) as f32 * 55.
+            };
+            if config
+                .location
+                .as_ref()
+                .and_then(|p| state.widget_weather(widget).reading(p))
+                .is_none()
+            {
+                small_weather(out, state, assets, Rect::new(740., y, 440., 54.), widget);
+            } else {
+                let mut summary = weather_summary_layout_for(
+                    state,
+                    assets,
+                    crate::model::WeatherStyle::OneLine,
+                    false,
+                    widget,
+                );
+                let offset = 960. - summary.width / 2. - 84.;
+                summary.icon_rect.x += offset;
+                for (_, _, _, rect) in &mut summary.parts {
+                    rect.x += offset;
+                }
+                weather_summary(out, state, assets, summary, y, widget);
+            }
+        }
+    }
+    if state.media == crate::model::MediaTab::Novidades {
+        novidades_panel(out, state, assets, Rect::new(72., 848., 1776., 204.));
+    }
+    out.fade(start, 1. - state.drawer_progress(), 1.);
+}
+
+fn classic_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
+    let start = out.draw.len();
+    let language = state.preferences.language;
+    for widget in state.preferences.widgets() {
+        let mut cell =
+            configured_widget_rect(state, widget, state.preferences.widget_position(widget));
+        if state.preferences.home_theme == "estacao" {
+            cell.x += 337.;
+            cell.w = cell.w.min(1820. - cell.x).max(120.);
+            if widget.kind().is_tmdb_widget() {
+                cell.x = 411.;
+                cell.w = 1410.;
+            }
+        }
         if !state.preferences.has_widget(widget) {
             continue;
         }
@@ -1619,7 +1883,7 @@ fn home_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDate
         // Keep the original typography within the wider 4×1 footprint,
         // fitting long translations rather than clipping the widget.
         let label = language.greeting(now.hour(), &state.preferences.greeting_name);
-        let style = assets.fit_text(&label, text(90.4, 500, -0.065).leading(1.05), cell.w);
+        let style = assets.fit_text(&label, text(108., 500, -0.045).leading(1.05), cell.w);
         let height = style.size * style.line_height;
         let date_band = if state.preferences.show_date {
             32.8
@@ -1635,7 +1899,7 @@ fn home_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDate
         };
         if state.preferences.show_date {
             let date = state.preferences.date_format.format(language, now);
-            let (date, date_style) = assets.fit_line(&date, text(18.4, 600, 0.12), cell.w, 14.);
+            let (date, date_style) = assets.fit_line(&date, text(23., 500, 0.), cell.w, 14.);
             out.text(
                 date,
                 Rect::new(cell.x, top, cell.w, 24.),
@@ -1653,11 +1917,15 @@ fn home_widgets(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDate
         );
     }
     if state.media == crate::model::MediaTab::Novidades {
-        let cell = configured_widget_rect(
+        let mut cell = configured_widget_rect(
             state,
             HomeWidget::TrendingAnime,
             HomeWidget::TrendingAnime.default_position(),
         );
+        if state.preferences.home_theme == "estacao" {
+            cell.x = 411.;
+            cell.w = 1410.;
+        }
         novidades_panel(out, state, assets, cell);
     }
     out.fade(start, 1. - state.drawer_progress(), 1.);
@@ -1776,7 +2044,7 @@ fn novidades_panel(out: &mut Scene, state: &State, assets: &Assets, cell: Rect) 
     }
 
     let cards = state.novidades_window_items();
-    let gap = 12.;
+    let gap = 22.;
     let count = crate::state::TMDB_CARDS as f32;
     let card_width = ((cell.w - 24. - gap * (count - 1.)) / count).max(48.);
     let card_top = cell.y + 70.;
@@ -1863,8 +2131,8 @@ fn tmdb_widget(out: &mut Scene, state: &State, assets: &Assets, widget: HomeWidg
     text_shadowed(
         out,
         language.t(title_key),
-        Rect::new(cell.x + 12., cell.y + 8., cell.w - 24., 30.),
-        text(21., 650, 0.),
+        Rect::new(cell.x + 12., cell.y, cell.w - 24., 42.),
+        text(30., 600, -0.02),
         WHITE,
         false,
     );
@@ -1900,53 +2168,91 @@ fn tmdb_widget(out: &mut Scene, state: &State, assets: &Assets, widget: HomeWidg
     let gap = 12.;
     let count = crate::state::TMDB_CARDS as f32;
     let card_width = ((cell.w - 24. - gap * (count - 1.)) / count).max(48.);
-    let card_height = (cell.h - 46. - 12.).max(48.);
+    if state.preferences.home_theme != "geada" {
+        let card_height = (cell.h - 122.).max(48.);
+        for (slot, card) in cards.into_iter().enumerate() {
+            let rect = Rect::new(
+                cell.x + 12. + slot as f32 * (card_width + gap),
+                cell.y + 56.,
+                card_width,
+                card_height,
+            );
+            out.shape(rect, 15., c(0x182231, 0.78));
+            if let Some(key) = card
+                .poster
+                .as_ref()
+                .filter(|key| state.tmdb_posters.is_ready(key))
+            {
+                out.cover_image(key.clone(), rect, 15.);
+            }
+            let target = Target::TmdbCard(section.index(), slot);
+            if state.focus == target {
+                out.ring(rect, 15.);
+            }
+            let (name, style) = assets.fit_line(&card.title, text(22., 550, -0.015), rect.w, 17.);
+            text_shadowed(
+                out,
+                &name,
+                Rect::new(rect.x, rect.y + rect.h + 10., rect.w, 32.),
+                style,
+                WHITE,
+                false,
+            );
+            let meta = format!("{}  ★ {:.1}", card.year, card.rating);
+            text_shadowed(
+                out,
+                &meta,
+                Rect::new(rect.x, rect.y + rect.h + 41., rect.w, 23.),
+                text(16., 500, 0.),
+                c(0xffffff, 0.85),
+                false,
+            );
+            out.control(target, rect, false);
+        }
+        return;
+    }
+    let card_height = (cell.h - 62.).min(118.);
     for (slot, card) in cards.into_iter().enumerate() {
         let rect = Rect::new(
             cell.x + 12. + slot as f32 * (card_width + gap),
-            cell.y + 46.,
-            card_width,
+            cell.y + 54.,
+            card_height * 1.74,
             card_height,
         );
-        out.shape(rect, 8., c(0x24292f, 0.72));
-        // A poster is fitted, not stretched, and only once it is on the GPU; until then the
-        // card shows its title alone.
+        out.shape(rect, 15., c(0x182231, 0.78));
         if let Some(key) = card
             .poster
             .as_ref()
             .filter(|key| state.tmdb_posters.is_ready(key))
         {
-            out.cover_image(key.clone(), rect, 8.);
+            out.cover_image(key.clone(), rect, 15.);
         }
-        let band = Rect::new(rect.x, rect.y + rect.h - 58., rect.w, 58.);
-        out.shape(band, 8., c(0x0b0d10, 0.78));
-        let (title, title_style) =
-            assets.fit_line(&card.title, text(15., 650, 0.), rect.w - 16., 12.);
-        out.text(
-            title,
-            Rect::new(band.x + 8., band.y + 8., band.w - 16., 22.),
-            title_style,
+        let target = Target::TmdbCard(section.index(), slot);
+        if state.focus == target {
+            out.ring(rect, 15.);
+        }
+        let x = rect.x + rect.w + 18.;
+        let width = card_width - rect.w - 28.;
+        let style = assets.fit_text(&card.title, text(22., 550, -0.015), width);
+        let mid = rect.center().1;
+        text_shadowed(
+            out,
+            &card.title,
+            Rect::new(x, mid - 31., width, 32.),
+            style,
             WHITE,
             false,
         );
-        let rating = format!("★ {:.1}", card.rating);
-        let meta = if card.year.is_empty() {
-            rating
-        } else {
-            format!("{}  {rating}", card.year)
-        };
-        out.text(
-            meta,
-            Rect::new(band.x + 8., band.y + 32., band.w - 16., 20.),
-            text(12., 500, 0.),
-            c(0xf5f5f5, 0.72),
+        let meta = format!("{}  ★ {:.1}", card.year, card.rating);
+        text_shadowed(
+            out,
+            &meta,
+            Rect::new(x, mid + 6., width, 24.),
+            text(17., 500, 0.),
+            c(0xc2dcef, 0.92),
             false,
         );
-        let target = Target::TmdbCard(section.index(), slot);
-        if state.focus == target {
-            out.border(rect, 8., 3., WHITE);
-        }
-        out.control(target, rect, false);
+        out.control(target, Rect::new(rect.x, rect.y, card_width, rect.h), false);
     }
 }
 
@@ -2073,10 +2379,19 @@ fn market_widget(out: &mut Scene, state: &State, assets: &Assets, kind: HomeWidg
 fn favorites_dock(out: &mut Scene, state: &State, assets: &Assets) {
     let language = state.preferences.language;
     let dock_y = state.dock_y();
-    let dock_height = FACE_HEIGHT;
+    let dock_height = 122. + 32.4 * state.drawer_progress();
     let apps = state.dock_apps();
     // Energy Saving and Screen Off Timer sit under the clock, so the dock holds only apps.
-    let card = state.dock_viewport_for(apps.len());
+    let count = if state.loading && apps.is_empty() {
+        HOME_DOCK_SLOTS
+    } else {
+        apps.len()
+    };
+    let card = state.dock_viewport_for(count);
+    let pitch = state.dock_pitch_for(count);
+    let width = HOME_TILE_WIDTH + pitch - HOME_TILE_PITCH;
+    let height = dock_height * width / HOME_TILE_WIDTH;
+    let top = dock_y + (dock_height - height) * 0.5;
     let left = card.x + HOME_DOCK_PADDING;
     let scroll = if apps.len() > HOME_DOCK_SLOTS {
         state.home_scroll
@@ -2086,12 +2401,17 @@ fn favorites_dock(out: &mut Scene, state: &State, assets: &Assets) {
     let dock = Rect::new(card.x, dock_y - 24., card.w, dock_height + 48.);
     // The card extends beyond the content viewport; clip only its scrolling contents.
     out.draw.push(Draw::Clip(None));
-    out.shadow(dock, 40., 38., 12., 0.22);
-    out.glass(dock, 40.);
+    if state.page == Page::Apps {
+        out.glass(dock, 40.);
+    } else if state.preferences.home_theme == "geada" {
+        let tray = Rect::new(card.x, dock_y - 24., card.w + 116., 170.);
+        out.shape(tray, 39., c(0x071526, 0.82));
+        out.border(tray, 39., 1.5, c(0xc6edff, 0.3));
+    }
     if state.loading && state.inventory.apps.is_empty() {
-        for index in 0..6 {
+        for index in 0..HOME_DOCK_SLOTS {
             out.shape(
-                Rect::new(84. + index as f32 * GRID_PITCH, dock_y, 270., FACE_HEIGHT),
+                Rect::new(left + index as f32 * pitch, top, width, height),
                 19.2,
                 c(0xffffff, 0.06),
             );
@@ -2104,7 +2424,7 @@ fn favorites_dock(out: &mut Scene, state: &State, assets: &Assets) {
             state,
             assets,
             EmptyState {
-                rect: Rect::new(84., dock_y - 70., 1752., 258.7),
+                rect: Rect::new(left, dock_y - 70., card.w - 48., 230.),
                 icon: if error { "alert" } else { "heart" },
                 title: if error {
                     language.t("aLittleHelp")
@@ -2130,12 +2450,7 @@ fn favorites_dock(out: &mut Scene, state: &State, assets: &Assets) {
             state,
             assets,
             app,
-            Rect::new(
-                left + index as f32 * HOME_TILE_PITCH - scroll,
-                dock_y,
-                HOME_TILE_WIDTH,
-                FACE_HEIGHT,
-            ),
+            Rect::new(left + index as f32 * pitch - scroll, top, width, height),
             Some(card),
         );
         cards.push((start, out.draw.len(), focused));
@@ -3761,8 +4076,13 @@ fn settings_sidebar(out: &mut Scene, state: &State, assets: &Assets) {
             "system",
             "apps",
             "inputs",
+            "themes",
         ][index];
-        let label = language.t(key);
+        let label = if index == crate::state::THEMES_SECTION {
+            "Temas"
+        } else {
+            language.t(key)
+        };
         let rect = Rect::new(160., 164.8 + position as f32 * 84., 403.2, 72.);
         let focused = state.focus == Target::Sidebar(index);
         out.pill(rect, focused, state.section == index);
@@ -4194,6 +4514,40 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
         return;
     }
     match state.section {
+        crate::state::THEMES_SECTION => {
+            for (i, &(id, label)) in crate::model::THEMES.iter().enumerate() {
+                let rect = Rect::new(
+                    640. + (i % 4) as f32 * 290.,
+                    174. + (i / 4) as f32 * 298.,
+                    264.,
+                    149.,
+                );
+                let target = Target::Theme(i);
+                out.image(
+                    assets.path(format!("thumbnails/{id}.jpg")),
+                    rect,
+                    18.,
+                    false,
+                );
+                if state.focus == target {
+                    out.ring(rect, 18.);
+                }
+                let active = state.preferences.home_theme == id;
+                let title = if active {
+                    format!("{label}  /  Ativo")
+                } else {
+                    label.into()
+                };
+                out.text(
+                    title,
+                    Rect::new(rect.x, rect.y + 172., 264., 42.),
+                    text(26., 550, -0.02),
+                    if active { c(0xa6e5ff, 1.) } else { WHITE },
+                    true,
+                );
+                out.control(target, rect, false);
+            }
+        }
         APPS_SECTION => {
             out.draw
                 .push(Draw::Clip(Some(state.app_settings_viewport())));
@@ -4565,10 +4919,8 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                     "power",
                     Some(if state.energy_saving_busy {
                         "…"
-                    } else if state.preferences.energy_saving_restore_mode.is_some() {
-                        language.t("stateOn")
                     } else {
-                        language.t("stateOff")
+                        state.dimmer_level_label()
                     }),
                     false,
                 ),
@@ -7485,3 +7837,5 @@ mod tests {
         }
     }
 }
+
+include!("cinema_view.rs");

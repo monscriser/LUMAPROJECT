@@ -1,6 +1,6 @@
 {
   "name": "lgiptv",
-  "version": "1.0.0",
+  "version": "1.0.35",
   "description": "A fast, lightweight IPTV player built for webOS TVs by LG.",
   "main": "index.js",
   "scripts": {

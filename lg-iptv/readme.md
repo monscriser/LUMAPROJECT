@@ -1,4 +1,7 @@
-# LG-IPTV
+# LG-IPTV 1.0.35 · MonsLuma
+
+Fork de [sharktie/lg-iptv](https://github.com/sharktie/lg-iptv). Use o pacote com o nome `com.sharktie.iptv_custom_1.0.35_all.ipk`. O perfil é configurado na TV. A versão pública não inclui credenciais ou listas de canais.
+
 A fast, lightweight IPTV player built for webOS TVs by LG.
 
 ## Features
@@ -18,7 +21,7 @@ A fast, lightweight IPTV player built for webOS TVs by LG.
 
 Add the repository:
 ```
-https://raw.githubusercontent.com/sharktie/lg-iptv/main/webosbrew/index.json
+https://raw.githubusercontent.com/monscriser/LUMAPROJECT/main/lg-iptv/webosbrew/index.json
 ```
 Install the app
 
@@ -28,7 +31,7 @@ Install the app
 ### Option 2 — Manual Installation (Dev Mode)
 
 1. Download the latest `.ipk` file:  
-   https://github.com/sharktie/lg-iptv/releases/latest
+   https://github.com/monscriser/LUMAPROJECT/releases/latest
 2. Enable Developer Mode on your LG TV.
 3. Install webOS Dev Manager on your computer:  
    https://github.com/webosbrew/dev-manager-desktop

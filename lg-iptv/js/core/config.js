@@ -36,11 +36,64 @@ window.Config = (function () {
     /* Reads the profile list, migrating the pre-profiles single-config keys the
        first time it runs. The migration writes the result back, so it happens
        once per device rather than on every read. */
+    /* Pinned login for this TV. config/fixed-profile.json is copied only onto the
+       TVs; it is never in git, in the IPK or in a release. When it exists, its
+       Xtream profile is always present (re-created if the WebAppMgr storage is
+       wiped or the profile deleted), so the app does not lose its login again.
+       Synchronous on purpose: profiles() is synchronous and the file is local. */
+    var FIXED_ID = 'fixed';
+    var _fixed;
+    function fixedProfile() {
+        if (_fixed !== undefined) return _fixed;
+        _fixed = null;
+        try {
+            var base = String(location.pathname).indexOf('/pages/') >= 0 ? '../' : '';
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', base + 'config/fixed-profile.json', false);
+            xhr.send(null);
+            if ((xhr.status === 200 || xhr.status === 0) && xhr.responseText) {
+                var f = JSON.parse(xhr.responseText);
+                if (f && f.server_url && f.username && f.password) _fixed = f;
+            }
+        } catch (e) { _fixed = null; }
+        return _fixed;
+    }
+    function withFixed(list) {
+        var f = fixedProfile();
+        if (!f) return list;
+        for (var i = 0; i < list.length; i++) {
+            var p = list[i];
+            if (p.id !== FIXED_ID) continue;
+            if (p.type !== 'xtream' || p.username !== f.username || p.password !== f.password ||
+                p.server_urls.indexOf(f.server_url) < 0) {
+                p.type = 'xtream';
+                p.username = f.username;
+                p.password = f.password;
+                if (p.server_urls.indexOf(f.server_url) < 0) p.server_urls.unshift(f.server_url);
+                Store.set(KEY_PROFILES, list);
+            }
+            return list;
+        }
+        list.unshift(normaliseProfile({
+            id: FIXED_ID,
+            name: f.name || 'Principal',
+            type: 'xtream',
+            username: f.username,
+            password: f.password,
+            server_urls: [f.server_url],
+            epg_url: f.epg_url || '',
+            epg_match: 'tvg-id'
+        }));
+        Store.set(KEY_PROFILES, list);
+        /* An active id that no longer exists falls back to list[0]: the pinned one. */
+        return list;
+    }
+
     function profiles() {
         var list = Store.get(KEY_PROFILES, null);
         if (list) {
             for (var i = 0; i < list.length; i++) normaliseProfile(list[i]);
-            return list;
+            return withFixed(list);
         }
 
         list = [];
@@ -63,7 +116,7 @@ window.Config = (function () {
             }));
         }
         Store.set(KEY_PROFILES, list);
-        return list;
+        return withFixed(list);
     }
 
     function saveProfiles(list) { return Store.set(KEY_PROFILES, list); }
@@ -242,8 +295,28 @@ window.Config = (function () {
         return null;
     }
 
+    /* Reopening from the launcher or the HOME bar sends {} (or only bookkeeping
+       keys): nothing to open, so keep whatever screen the viewer left. */
+    function isEmptyParams(p) {
+        for (var k in p) {
+            if (p.hasOwnProperty(k) && k !== 'lastInput' && k !== 'reason' && k !== '@system_native_app') return false;
+        }
+        return true;
+    }
     function handleDeepLink(rawParams) {
         var params = parseLaunchParams(rawParams);
+        if (params && params.action === 'open_live') {
+            try {
+                if (window.PalmSystem) window.PalmSystem.launchParams = "{}";
+                sessionStorage.removeItem('iptv_last_deeplink_stamp');
+                sessionStorage.removeItem('iptv_deep_session');
+            } catch (e) {}
+            var here = window.location.pathname || '';
+            if (!/\/pages\/livetv\.html$/i.test(here)) {
+                window.location.replace(/\/pages\//i.test(here) ? 'livetv.html' : 'pages/livetv.html');
+            }
+            return true;
+        }
 
         // Mode A: Normal Application Launch (Main Menus / Dashboard)
         if (params && (params.action === 'home' || params.mode === 'normal')) {
@@ -260,7 +333,7 @@ window.Config = (function () {
         }
 
         // Mode C: Resume Existing Session (Multitasking Preservation)
-        if (!params || params.action === 'resume' || params.mode === 'resume') {
+        if (!params || isEmptyParams(params) || params.action === 'resume' || params.mode === 'resume') {
             try {
                 if (window.PalmSystem) window.PalmSystem.launchParams = "{}";
             } catch (e) {}
@@ -524,6 +597,9 @@ window.Config = (function () {
             if (m) handleDeepLink(decodeURIComponent(m[1]));
         } catch (e) {}
         document.addEventListener('webOSRelaunch', function (ev) {
+            /* With handlesRelaunch the system leaves the card where it is: the app has
+               to raise itself, or HOME → reopen leaves the webOS Home on screen. */
+            try { if (window.PalmSystem && window.PalmSystem.activate) window.PalmSystem.activate(); } catch (e) {}
             var raw = (ev && ev.detail) || (window.PalmSystem && window.PalmSystem.launchParams);
             handleDeepLink(raw);
         });

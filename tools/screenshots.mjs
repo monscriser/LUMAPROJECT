@@ -158,7 +158,9 @@ try {
                   }
                 : name === 'weather-setup'
                   ? { ...configuration, weather_location: null }
-                  : configuration,
+                  : name === 'home'
+                    ? { ...configuration, language: 'pt', background: 'geada', hour_24: true, weather_style: 'one_line' }
+                    : configuration,
       ),
     );
     await fs.writeFile(

@@ -579,7 +579,9 @@ impl TmdbClient {
                     )
                     .ok()
                     .filter(|r| !weekly || r.results.len() >= 4)
-                    .or_else(|| Self::do_request(&agent_clone, &config_clone, &fallback_url).ok());
+                    .or_else(|| {
+                        Self::do_request(&agent_clone, &config_clone, &fallback_url).ok()
+                    });
                     if let Some(result) = res {
                         Self::set_cache(&cache_clone, key_clone, result);
                     }
@@ -591,9 +593,9 @@ impl TmdbClient {
         let primary_url = build_url(weekly);
         let result: TmdbResponse<TmdbTvShow> =
             match Self::do_request::<TmdbResponse<TmdbTvShow>>(agent, config, &primary_url) {
-                Ok(r) if !weekly || r.results.len() >= 4 => r,
-                _ => Self::do_request(agent, config, &build_url(false))?,
-            };
+            Ok(r) if !weekly || r.results.len() >= 4 => r,
+            _ => Self::do_request(agent, config, &build_url(false))?,
+        };
 
         Self::set_cache(tv_cache, key, result.clone());
         Ok(result)
@@ -652,7 +654,9 @@ impl TmdbClient {
                     )
                     .ok()
                     .filter(|r| !weekly || r.results.len() >= 4)
-                    .or_else(|| Self::do_request(&agent_clone, &config_clone, &fallback_url).ok());
+                    .or_else(|| {
+                        Self::do_request(&agent_clone, &config_clone, &fallback_url).ok()
+                    });
                     if let Some(result) = res {
                         Self::set_cache(&cache_clone, key_clone, result);
                     }
@@ -664,9 +668,9 @@ impl TmdbClient {
         let primary_url = build_url(weekly);
         let result: TmdbResponse<TmdbTvShow> =
             match Self::do_request::<TmdbResponse<TmdbTvShow>>(agent, config, &primary_url) {
-                Ok(r) if !weekly || r.results.len() >= 4 => r,
-                _ => Self::do_request(agent, config, &build_url(false))?,
-            };
+            Ok(r) if !weekly || r.results.len() >= 4 => r,
+            _ => Self::do_request(agent, config, &build_url(false))?,
+        };
 
         Self::set_cache(tv_cache, key, result.clone());
         Ok(result)

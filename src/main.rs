@@ -5,6 +5,7 @@ mod app_artwork;
 #[path = "app-subscription.rs"]
 mod app_subscription;
 mod branding;
+mod cinema;
 mod companion;
 mod damage;
 mod diagnostics;
@@ -42,6 +43,7 @@ mod text_rendering;
 #[path = "tile-editor.rs"]
 mod tile_editor;
 mod tmdb;
+mod tmdb_home_cache;
 mod tmdb_images;
 mod update;
 mod vector;
@@ -454,7 +456,52 @@ impl GreenButton {
     }
 }
 
-fn launch_app(state: &mut State, webos: bool, id: String, send: impl FnOnce(Request)) {
+/// The red button: 1 short click opens/toggles Recentes; holding for 3 seconds turns OFF
+/// the Screen Dimmer and restores the TV's original brightness/picture settings.
+#[derive(Default)]
+struct RedButton {
+    pressed: Option<Instant>,
+    consumed: bool,
+}
+
+impl RedButton {
+    const HOLD: Duration = Duration::from_secs(3);
+
+    fn down(&mut self, now: Instant) {
+        if self.pressed.is_none() {
+            self.pressed = Some(now);
+            self.consumed = false;
+        }
+    }
+
+    fn hold_ready(&mut self, now: Instant) -> bool {
+        if !self.consumed
+            && let Some(start) = self.pressed
+            && now.duration_since(start) >= Self::HOLD
+        {
+            self.consumed = true;
+            return true;
+        }
+        false
+    }
+
+    fn up(&mut self) -> Option<bool> {
+        let start = self.pressed.take()?;
+        let was_consumed = std::mem::take(&mut self.consumed);
+        if was_consumed {
+            return None;
+        }
+        Some(start.elapsed() >= Self::HOLD)
+    }
+}
+
+fn launch_app(
+    state: &mut State,
+    webos: bool,
+    id: String,
+    resume: bool,
+    send: impl FnOnce(Request),
+) {
     if scroll_preview::is_placeholder(&id) {
         state.notify(state.preferences.language.t("scrollTestOnly"));
         return;
@@ -464,7 +511,11 @@ fn launch_app(state: &mut State, webos: bool, id: String, send: impl FnOnce(Requ
     }
     if webos {
         state.launching = true;
-        send(Request::Launch(id));
+        send(if resume {
+            Request::ResumeApp(id)
+        } else {
+            Request::Launch(id)
+        });
     } else {
         let title = state
             .inventory
@@ -509,7 +560,14 @@ fn effects(
                 }
             }
             Effect::Launch(id) => {
-                launch_app(state, platform.webos, id, |request| platform.send(request));
+                launch_app(state, platform.webos, id, false, |request| {
+                    platform.send(request)
+                });
+            }
+            Effect::ResumeApp(id) => {
+                launch_app(state, platform.webos, id, true, |request| {
+                    platform.send(request)
+                });
             }
             Effect::LaunchWithParams { id, params } => {
                 state.launching = true;
@@ -536,14 +594,8 @@ fn effects(
             Effect::Weather(command) => weather.send(command),
             Effect::TvInput(request) => platform.send(Request::TvInput(request)),
             Effect::ScreenOffTimer(request) => platform.send(Request::ScreenOffTimer(request)),
-            Effect::EnergySaving {
-                enabled,
-                restore_mode,
-            } => {
-                platform.send(Request::EnergySaving {
-                    enabled,
-                    restore_mode,
-                });
+            Effect::EnergySaving { level, backup } => {
+                platform.send(Request::EnergySaving { level, backup });
             }
             Effect::EnergySavingRead => platform.send(Request::ReadEnergySaving),
         }
@@ -641,6 +693,15 @@ fn input_refresh_active(state: &State, webos: bool, focused: bool, visible: bool
         && state.moving.is_none()
         && state.pressed.is_none()
         && state.recents.visibility == 0.
+}
+
+fn home_inventory_due(last: &mut Option<Instant>, loading: bool, now: Instant) -> bool {
+    if loading || last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(30))
+    {
+        return false;
+    }
+    *last = Some(now);
+    true
 }
 
 fn home_on_focus(state: &State, webos: bool, was_focused: bool) -> bool {
@@ -961,6 +1022,14 @@ fn run() -> Result<(), String> {
         preload::set_image_cache(directory.join("image-cache"));
     }
     let mut state = State::new(initial_preferences);
+    let tmdb_poster_cache_dir = if webos {
+        preferences_path.parent().map(|dir| {
+            state.set_tmdb_home_cache_dir(dir);
+            dir.join("tmdb-poster-cache")
+        })
+    } else {
+        None
+    };
     if let Some(dir) = preferences_path.parent() {
         state.set_novidades_cache_dir(dir.to_path_buf());
         state.set_online_wallpapers_dir(dir.to_path_buf());
@@ -1016,6 +1085,10 @@ fn run() -> Result<(), String> {
             && options.screenshot.is_none(),
     )?;
     let platform = Platform::new(webos);
+    #[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
+    if options.webos_home {
+        platform.watch_dimmer_power();
+    }
     let webhook_service = webhook::Service::new();
     let update_service = update::Service::new(public_update_checks);
     effects(
@@ -1194,13 +1267,15 @@ fn run() -> Result<(), String> {
     // per idle pass while nothing animates, so their first opening is smooth.
     let mut drawer_artwork_due = false;
     let mut poster_fetcher: Option<tmdb_images::PosterFetcher> = None;
+    let mut poster_prefetch_at = Instant::now();
+    let mut prefetched_posters = Vec::new();
     let mut drawer_artwork: Option<std::sync::mpsc::Receiver<(String, Option<image::RgbaImage>)>> =
         None;
     let mut drawer_vectors: Vec<String> = Vec::new();
     let mut decoded_icons = VecDeque::new();
     let mut idle_text: VecDeque<renderer::Draw> = VecDeque::new();
-    // When the app inventory last arrived: a Home relaunch already refreshes it, so the
-    // window events that follow (Restored, FocusGained) need not ask again right away.
+    // Share the automatic refresh interval across relaunch and focus.
+    // Manual refresh and cold-start retries keep their own behavior.
     let mut inventory_at: Option<Instant> = None;
     let mut first_frame_stats = None;
     let mut first_ready_frame_stats = None;
@@ -1286,12 +1361,16 @@ fn run() -> Result<(), String> {
             (Some(event_type), None)
         } else if !as_root {
             (None, None)
-        } else if platform::home_lifecycle_disabled(
-            std::path::Path::new(platform::HOME_LIFECYCLE_OFF),
-            env!("CARGO_PKG_VERSION"),
-        ) {
+        } else if {
+            let clock = platform::home_retry_clock();
+            !platform::home_lifecycle_allowed(
+                std::path::Path::new(platform::HOME_LIFECYCLE_OFF),
+                env!("CARGO_PKG_VERSION"),
+                clock.as_ref().map(|(boot, now)| (boot.as_str(), *now)),
+            )
+        } {
             eprintln!(
-                "Luma lifecycle: {} keeps fallback active for this version; Home stays unregistered",
+                "Luma lifecycle: {} keeps fallback active until the next retry; Home stays unregistered",
                 platform::HOME_LIFECYCLE_OFF
             );
             (None, None)
@@ -1336,17 +1415,39 @@ fn run() -> Result<(), String> {
     };
     // Whether a staged Home's relaunch reached the front; see platform::ForegroundCheck.
     let mut foreground = platform::ForegroundCheck::default();
+    let confirm_foreground = |check: &mut platform::ForegroundCheck| {
+        if check.confirmed()
+            && end_registration.is_some()
+            && std::fs::remove_file(platform::HOME_LIFECYCLE_OFF).is_ok()
+        {
+            eprintln!("Luma lifecycle: cleared fallback after a successful relaunch");
+        }
+    };
     let mut focused = !start_hidden;
     let mut pointer_motion = PointerMotion::default();
     pointer_motion.reset();
     let mut press: Option<Press> = None;
     let mut back_button = BackButton::default();
     let mut green_button = GreenButton::default();
+    let mut red_button = RedButton::default();
     let mut last_minute = None;
     let mut frame = 0u64;
     let mut visible = !start_hidden;
     let mut running = true;
     let mut queued_event = None;
+    // Optional live probe. Only captures timing, with a fixed number of log entries per launch.
+    let mut perf_left = if options.webos_home && std::path::Path::new("/tmp/luma-perf").is_file() {
+        240
+    } else {
+        0
+    };
+    let mut perf_key = None;
+    let mut perf_home = None;
+    let restore_saved_dimmer = webos && options.webos_home;
+    // The picture controller can reset PWM again shortly after the panel becomes active.
+    let mut dimmer_resume = restore_saved_dimmer.then(|| (Instant::now(), 0usize));
+    let dimmer_resume_delays =
+        [250, 1_250, 3_500, 6_000, 10_000, 15_000].map(Duration::from_millis);
     // SDL starts text input during video init. Keep it off until Luma's keyboard opens: on
     // webOS 4 some remote keys otherwise arrive as TEXTINPUT with invalid UTF-8, and sdl2
     // panics converting them ("Invalid TextInput string") before Luma sees the event.
@@ -1371,6 +1472,22 @@ fn run() -> Result<(), String> {
     );
     while running {
         let frame_started = Instant::now();
+        if restore_saved_dimmer {
+            if platform.take_dimmer_wake() {
+                dimmer_resume = Some((frame_started, 0));
+            }
+            if let Some((resumed, attempt)) = dimmer_resume
+                && frame_started.duration_since(resumed) >= dimmer_resume_delays[attempt]
+                && !state.energy_saving_busy
+            {
+                let level = state.preferences.dimmer_level;
+                if level > 0 {
+                    platform.send(Request::ReapplyDimmer(level));
+                }
+                dimmer_resume =
+                    (attempt + 1 < dimmer_resume_delays.len()).then_some((resumed, attempt + 1));
+            }
+        }
         if options.webos_home && heartbeat.elapsed() >= Duration::from_secs(10) {
             heartbeat = frame_started;
             home_log(&format!(
@@ -1651,8 +1768,8 @@ fn run() -> Result<(), String> {
                         &updates,
                     );
                 }
-                Response::EnergySaving { enabled, result } => {
-                    let pending = state.energy_saving_response(enabled, result);
+                Response::EnergySaving { level, result } => {
+                    let pending = state.energy_saving_response(level, result);
                     running &= effects(
                         pending,
                         &mut state,
@@ -1785,23 +1902,33 @@ fn run() -> Result<(), String> {
         state.sync_home_contrast(&active_bg);
         let tmdb_changed = state.tmdb_tick(visible);
         state.dirty |= tmdb_changed;
-        // Posters: uploaded here, on the SDL thread, before this pass builds its frame.
-        // Downloads and decoding stay on the worker.
-        if let Some(fetcher) = &poster_fetcher {
-            while let Some((key, image)) = fetcher.try_recv() {
-                if let Some((key, image)) = state.tmdb_posters.finish(key, image) {
+        state.cinema_tick(visible && focused, webos);
+        let poster_keys = state.tmdb_poster_keys(visible);
+        // Limit uploads before processing the remote. Drop stale replies after a tab switch.
+        if visible && let Some(fetcher) = &poster_fetcher {
+            for _ in 0..2 {
+                let Some((key, image)) = fetcher.try_recv() else {
+                    break;
+                };
+                if let Some((key, image)) = state.tmdb_posters.finish(key, image)
+                    && poster_keys.contains(&key)
+                {
                     renderer.adopt_image(key, Some(image));
                     state.dirty = true;
                 }
             }
         }
-        let poster_keys = state.tmdb_poster_keys(visible);
         state.dirty |= state
             .tmdb_posters
             .sync(&poster_keys, |key| renderer.has_image(key));
+        if visible && state.cinema_home() && state.preferences.home_theme == "coral" {
+            state.dirty |= state.weekly.commit_banner(|k| renderer.has_image(k));
+        }
         for key in state.tmdb_posters.take_requests() {
             poster_fetcher
-                .get_or_insert_with(tmdb_images::PosterFetcher::new)
+                .get_or_insert_with(|| {
+                    tmdb_images::PosterFetcher::new(tmdb_poster_cache_dir.clone())
+                })
                 .request(key);
         }
         let iptv_search_changed = state.iptv_search_tick();
@@ -1976,11 +2103,11 @@ fn run() -> Result<(), String> {
             // surface focused, otherwise the later window event skips recovery.
             if !controller_input && matches!(event, Event::KeyDown { .. } | Event::KeyUp { .. }) {
                 if home_on_focus(&state, webos, focused) {
-                    pending.extend(state.return_home());
+                    pending.extend(state.resume_home());
                     pointer_motion.reset();
                 }
                 focused = true;
-                foreground.confirmed();
+                confirm_foreground(&mut foreground);
             }
             // Home build only: trace the key and the focus it moves from.
             let focus_before = if options.webos_home
@@ -1991,6 +2118,11 @@ fn run() -> Result<(), String> {
             } else {
                 None
             };
+            if perf_left > 0
+                && let Event::KeyDown { timestamp, .. } = event
+            {
+                perf_key.get_or_insert(timestamp);
+            }
             let before_input = Route::capture(&state);
             let mut cue = None;
             match event {
@@ -1999,9 +2131,16 @@ fn run() -> Result<(), String> {
                     if code == 1 {
                         press = None;
                         back_button.cancel();
-                        pending = state.return_home();
-                        pointer_motion.reset();
                         let already_foreground = visible && focused;
+                        pending = if already_foreground {
+                            state.return_home()
+                        } else {
+                            state.resume_home()
+                        };
+                        pointer_motion.reset();
+                        if perf_left > 0 && !already_foreground {
+                            perf_home = Some(Instant::now());
+                        }
                         // A staged Home must come forward itself. If it does not, its
                         // registration would leave the Home key dead: check below.
                         if end_registration.is_some() {
@@ -2015,7 +2154,10 @@ fn run() -> Result<(), String> {
                                 sdl2::sys::SDL_RaiseWindow(window.raw());
                             }
                             visible = true;
-                            pending.push(Effect::Refresh);
+                            if home_inventory_due(&mut inventory_at, state.loading, Instant::now())
+                            {
+                                pending.push(Effect::Refresh);
+                            }
                         }
                         state.dirty = true;
                     } else if code == 2 {
@@ -2073,11 +2215,14 @@ fn run() -> Result<(), String> {
                             if home_on_focus(&state, webos, focused) {
                                 // Some firmware only restores the SDL surface on Home,
                                 // without delivering a lifecycle relaunch or Home key.
-                                pending.extend(state.return_home());
+                                pending.extend(state.resume_home());
                                 pointer_motion.reset();
                             }
+                            if restore_saved_dimmer && !focused && dimmer_resume.is_none() {
+                                dimmer_resume = Some((Instant::now(), 0));
+                            }
                             focused = true;
-                            foreground.confirmed();
+                            confirm_foreground(&mut foreground);
                             // The TV's own menu may have changed Energy Saving while Luma was in the background.
                             if webos {
                                 pending.push(Effect::EnergySavingRead);
@@ -2085,7 +2230,8 @@ fn run() -> Result<(), String> {
                         }
                         state.dirty = true;
                         if webos
-                            && inventory_at.is_none_or(|at| at.elapsed() > Duration::from_secs(5))
+                            && matches!(win_event, WindowEvent::FocusGained)
+                            && home_inventory_due(&mut inventory_at, state.loading, Instant::now())
                         {
                             pending.push(Effect::Refresh);
                         }
@@ -2196,17 +2342,17 @@ fn run() -> Result<(), String> {
                             cue = Some(Cue::Select);
                         }
                         Keycode::F5 if !repeat => pending.push(Effect::Reload),
-                        // The remote's red button toggles the recent apps overlay.
-                        _ if webos
-                            && i32::from(key) == sdl_events::WEBOS_RED_KEYCODE
-                            && !repeat =>
-                        {
-                            // Any open overlay, including the blue IPTV list, closes first.
-                            pending.extend(if state.overlay.is_some() || state.iptv_search.open {
-                                state.back()
-                            } else {
-                                state.open_recents()
-                            });
+                        // The remote's red button: 1 short click toggles Recentes;
+                        // holding for 3 seconds turns OFF the Screen Dimmer and restores brightness.
+                        _ if webos && i32::from(key) == sdl_events::WEBOS_RED_KEYCODE => {
+                            let now = Instant::now();
+                            if !repeat {
+                                red_button.down(now);
+                            }
+                            if red_button.hold_ready(now) {
+                                pending.extend(state.restore_dimmer());
+                                cue = Some(Cue::Select);
+                            }
                         }
                         // The remote's blue button lists the IPTV titles Luma opened, to resume them.
                         _ if webos
@@ -2242,6 +2388,23 @@ fn run() -> Result<(), String> {
                             }
                         }
                         _ => {}
+                    }
+                }
+                Event::KeyUp {
+                    keycode: Some(key), ..
+                } if webos && i32::from(key) == sdl_events::WEBOS_RED_KEYCODE => {
+                    if let Some(long) = red_button.up() {
+                        if long {
+                            pending.extend(state.restore_dimmer());
+                            cue = Some(Cue::Select);
+                        } else {
+                            // Any open overlay, including the blue IPTV list, closes first.
+                            pending.extend(if state.overlay.is_some() || state.iptv_search.open {
+                                state.back()
+                            } else {
+                                state.open_recents()
+                            });
+                        }
                     }
                 }
                 Event::KeyUp {
@@ -2446,6 +2609,23 @@ fn run() -> Result<(), String> {
         if back_button.held(Instant::now()) {
             press = None;
             let pending = state.back_press(true);
+            if state.preferences.ui_sounds && focused && visible && !scripted_input {
+                feedback.play(&sdl, Cue::Select);
+            }
+            running &= effects(
+                pending,
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+        }
+        if red_button.hold_ready(Instant::now()) {
+            press = None;
+            let pending = state.restore_dimmer();
             if state.preferences.ui_sounds && focused && visible && !scripted_input {
                 feedback.play(&sdl, Cue::Select);
             }
@@ -2712,6 +2892,25 @@ fn run() -> Result<(), String> {
                     }
                 }
                 presented += 1;
+                if perf_left > 0 && focused {
+                    let home = perf_home
+                        .take()
+                        .map(|at| at.elapsed().as_secs_f64() * 1000.);
+                    // SAFETY: SDL has initialized; SDL_GetTicks is thread-safe.
+                    let key = perf_key
+                        .take()
+                        .map(|stamp| unsafe { sdl2::sys::SDL_GetTicks().wrapping_sub(stamp) });
+                    if home.is_some() || key.is_some() {
+                        let loop_ms = frame_started.elapsed().as_secs_f64() * 1000.;
+                        if let Some(home) = home {
+                            eprintln!("Luma perf: home_ms={home:.2} loop_ms={loop_ms:.2}");
+                        }
+                        if let Some(key) = key {
+                            eprintln!("Luma perf: key_ms={key} loop_ms={loop_ms:.2}");
+                        }
+                        perf_left -= 1;
+                    }
+                }
                 if startup_inventory_reported
                     && state.error.is_none()
                     && first_ready_frame_stats.is_none()
@@ -2773,9 +2972,11 @@ fn run() -> Result<(), String> {
                 "Luma lifecycle: a relaunch did not bring Luma to the front; creating {}",
                 platform::HOME_LIFECYCLE_OFF
             );
-            if let Err(error) = platform::disable_home_lifecycle(
+            let clock = platform::home_retry_clock();
+            if let Err(error) = platform::record_home_fallback(
                 std::path::Path::new(platform::HOME_LIFECYCLE_OFF),
                 env!("CARGO_PKG_VERSION"),
+                clock.as_ref().map(|(boot, now)| (boot.as_str(), *now)),
             ) {
                 eprintln!("Luma lifecycle: {error}");
             }
@@ -2869,6 +3070,24 @@ fn run() -> Result<(), String> {
             // Taken from the end: the drawer's logos first, then each Settings section's.
             drawer_vectors.reverse();
         }
+        if idle
+            && focused
+            && tmdb_poster_cache_dir.is_some()
+            && !poster_keys.is_empty()
+            && Instant::now() >= poster_prefetch_at
+            && let Some(fetcher) = &poster_fetcher
+        {
+            poster_prefetch_at = Instant::now() + Duration::from_secs(1);
+            let upcoming = state.next_tmdb_poster_keys();
+            prefetched_posters.retain(|key| upcoming.contains(key));
+            if let Some(key) = upcoming
+                .into_iter()
+                .find(|key| !poster_keys.contains(key) && !prefetched_posters.contains(key))
+                && fetcher.prefetch(key.clone())
+            {
+                prefetched_posters.push(key);
+            }
+        }
         // A few milliseconds of preparation per idle pass, so a key press never waits long.
         if idle {
             let started = Instant::now();
@@ -2935,6 +3154,7 @@ fn run() -> Result<(), String> {
         } else if press.is_some()
             || back_button.press.is_some()
             || green_button.pressed.is_some()
+            || red_button.pressed.is_some()
             || options.frames.is_some()
             || assets.artwork.pending()
         {

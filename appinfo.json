@@ -1,6 +1,6 @@
 {
   "id": "com.monsluma",
-  "version": "0.1.0",
+  "version": "0.4.5",
   "vendor": "MonsLuma",
   "type": "native",
   "main": "monsluma",
@@ -14,7 +14,8 @@
   "supportGIP": true,
   "handlesRelaunch": true,
   "nativeLifeCycleInterfaceVersion": 2,
-  "noSplashOnLaunch": true,
+  "noSplashOnLaunch": false,
+  "spinnerOnLaunch": false,
   "lockable": false,
   "iconColor": "#25272d",
   "splashBackground": "splash.png",

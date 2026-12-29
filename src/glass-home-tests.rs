@@ -19,6 +19,7 @@ fn inputs_have_their_own_sidebar_section_directly_below_apps() {
         SETTINGS_ORDER,
         [
             0,
+            crate::state::THEMES_SECTION,
             APPS_SECTION,
             INPUTS_SECTION,
             1,
@@ -28,6 +29,8 @@ fn inputs_have_their_own_sidebar_section_directly_below_apps() {
     );
     let mut state = ready();
     state.open(2);
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::Sidebar(crate::state::THEMES_SECTION));
     state.direction(Direction::Down, &controls(&state));
     assert_eq!(state.focus, Target::Sidebar(APPS_SECTION));
     state.direction(Direction::Down, &controls(&state));
@@ -1392,7 +1395,7 @@ fn reaching_favorites_from_the_drawer_closes_it_and_preserves_the_column() {
                         .iter()
                         .any(|control| control.target == state.focus)
                 );
-                assert_eq!(state.activate(), vec![Effect::Launch(dock)]);
+                assert_eq!(state.activate(), vec![Effect::ResumeApp(dock)]);
             }
         }
     }

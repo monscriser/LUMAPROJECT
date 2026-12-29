@@ -7,7 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{sync::mpsc, thread, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 use url::Url;
 
 const MAX_CATALOG_ITEMS: usize = 120_000;
@@ -15,6 +20,8 @@ const MAX_CATALOG_ITEMS: usize = 120_000;
 /// far above the HTTP client's default body limit.
 const MAX_CATALOG_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_RESULTS: usize = 40;
+const CATALOG_REFRESH: Duration = Duration::from_secs(60 * 60);
+const CATALOG_RETRY: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IptvSearchConfig {
@@ -178,15 +185,45 @@ struct Indexed {
     imdb_id: Option<String>,
 }
 
+pub type CatalogTitles = Arc<HashSet<String>>;
+
+struct Catalog {
+    entries: Vec<Indexed>,
+    releases: crate::streaming_novidades::IptvCatalogIndex,
+    titles: CatalogTitles,
+}
+
+impl Catalog {
+    fn load(agent: &ureq::Agent, config: &IptvSearchConfig) -> Result<Self, String> {
+        load_catalog(agent, config).map(Self::index)
+    }
+
+    fn index(entries: Vec<Indexed>) -> Self {
+        let titles = entries
+            .iter()
+            .map(|entry| series_match_key(&entry.item.title))
+            .filter(|key| key.chars().count() >= 2)
+            .collect();
+        Self {
+            releases: build_cross_index(&entries),
+            entries,
+            titles: Arc::new(titles),
+        }
+    }
+}
+
 pub struct IptvSearchService {
     sender: mpsc::SyncSender<Job>,
     receiver: mpsc::Receiver<IptvSearchReply>,
+    available_titles: Arc<Mutex<Option<(IptvSearchConfig, CatalogTitles)>>>,
 }
 
 impl IptvSearchService {
     pub fn new() -> Self {
         let (sender, jobs) = mpsc::sync_channel::<Job>(2);
         let (replies, receiver) = mpsc::sync_channel::<IptvSearchReply>(2);
+        let available_titles = Arc::new(Mutex::new(None));
+        let title_sink = Arc::clone(&available_titles);
         let _ = thread::Builder::new()
             .name("iptv-search".into())
             .spawn(move || {
@@ -195,28 +232,65 @@ impl IptvSearchService {
                     .build()
                     .new_agent();
                 let mut cached_config: Option<IptvSearchConfig> = None;
-                let mut catalog: Vec<Indexed> = Vec::new();
-                let mut cross_index = crate::streaming_novidades::IptvCatalogIndex::default();
-                while let Ok(job) = jobs.recv() {
+                let mut catalog: Option<Catalog> = None;
+                let mut refresh_at = Instant::now() + CATALOG_REFRESH;
+                let mut refresh: Option<thread::JoinHandle<(IptvSearchConfig, Result<Catalog, String>)>> = None;
+                let publish = |config: &IptvSearchConfig, catalog: &Catalog| {
+                    if let Ok(mut result) = title_sink.lock() {
+                        *result = Some((config.clone(), Arc::clone(&catalog.titles)));
+                    }
+                };
+                loop {
+                    if refresh.as_ref().is_some_and(|job| job.is_finished())
+                        && let Some(job) = refresh.take()
+                        && let Ok((config, Ok(fresh))) = job.join()
+                        && cached_config.as_ref() == Some(&config)
+                    {
+                        publish(&config, &fresh);
+                        catalog = Some(fresh);
+                        refresh_at = Instant::now() + CATALOG_REFRESH;
+                    }
+                    if refresh.is_none()
+                        && Instant::now() >= refresh_at
+                        && let Some(config) = cached_config.clone()
+                    {
+                        refresh_at = Instant::now() + CATALOG_RETRY;
+                        let agent = agent.clone();
+                        refresh = thread::Builder::new().name("iptv-catalog-refresh".into())
+                            .spawn(move || {
+                                let fresh = Catalog::load(&agent, &config);
+                                (config, fresh)
+                            }).ok();
+                    }
+                    let job = match jobs.recv_timeout(Duration::from_secs(5)) {
+                        Ok(job) => job,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
                     if cached_config.as_ref() != Some(&job.config) {
                         cached_config = None;
-                        catalog.clear();
-                        cross_index = crate::streaming_novidades::IptvCatalogIndex::default();
-                        match load_catalog(&agent, &job.config) {
-                            Ok(items) => {
-                                cross_index = build_cross_index(&items);
-                                catalog = items;
+                        catalog = None;
+                        if let Ok(mut titles) = title_sink.lock() {
+                            *titles = None;
+                        }
+                        match Catalog::load(&agent, &job.config) {
+                            Ok(fresh) => {
+                                publish(&job.config, &fresh);
+                                catalog = Some(fresh);
                                 cached_config = Some(job.config.clone());
+                                refresh_at = Instant::now() + CATALOG_REFRESH;
                             }
                             Err(error) => {
-                                if job.warm {
-                                    continue;
+                                if !job.warm && replies.send(failed_reply(&job, error)).is_err() {
+                                    break;
                                 }
-                                let _ = replies.send(failed_reply(&job, error));
                                 continue;
                             }
                         }
                     }
+                    let Some(catalog) = &catalog else {
+                        continue;
+                    };
                     if job.warm {
                         continue;
                     }
@@ -227,7 +301,7 @@ impl IptvSearchService {
                             query: String::new(),
                             result: Ok(Vec::new()),
                             episode: None,
-                            matched_novidades: Some(cross_index.cross_match(releases)),
+                            matched_novidades: Some(catalog.releases.cross_match(releases)),
                         }
                     } else if let Some(request) = job.episode.as_ref() {
                         IptvSearchReply {
@@ -235,7 +309,7 @@ impl IptvSearchService {
                             config: job.config.clone(),
                             query: job.query.clone(),
                             result: Ok(Vec::new()),
-                            episode: Some(resolve_episode(&agent, &job.config, &catalog, request)),
+                            episode: Some(resolve_episode(&agent, &job.config, &catalog.entries, request)),
                             matched_novidades: None,
                         }
                     } else {
@@ -243,7 +317,7 @@ impl IptvSearchService {
                             request_id: job.request_id,
                             config: job.config.clone(),
                             query: job.query.clone(),
-                            result: Ok(search(&catalog, &job.query)),
+                            result: Ok(search(&catalog.entries, &job.query)),
                             episode: None,
                             matched_novidades: None,
                         }
@@ -253,7 +327,7 @@ impl IptvSearchService {
                     }
                 }
             });
-        Self { sender, receiver }
+        Self { sender, receiver, available_titles }
     }
 
     pub fn request(
@@ -324,6 +398,12 @@ impl IptvSearchService {
         });
     }
 
+    pub fn titles(&self, config: &IptvSearchConfig) -> Option<CatalogTitles> {
+        let titles = self.available_titles.lock().ok()?;
+        let (owner, matches) = titles.as_ref()?;
+        (owner == config).then(|| Arc::clone(matches))
+    }
+
     pub fn try_recv(&self) -> Result<IptvSearchReply, mpsc::TryRecvError> {
         self.receiver.try_recv()
     }
@@ -378,7 +458,7 @@ fn fetch_list(
     let response = agent
         .get(url.as_str())
         .call()
-        .map_err(|error| format!("IPTV catalog request failed: {error}"))?;
+        .map_err(|_| "The IPTV catalog request failed".to_owned())?;
     let body = response
         .into_body()
         .with_config()
@@ -397,19 +477,12 @@ fn load_catalog(agent: &ureq::Agent, config: &IptvSearchConfig) -> Result<Vec<In
     if config.username.trim().is_empty() || config.password.is_empty() {
         return Err("Enter the Xtream username and password in IPTV settings".into());
     }
-    let movies = fetch_list(agent, config, "get_vod_streams")?;
-    let series = fetch_list(agent, config, "get_series")?;
-    let mut entries = Vec::with_capacity(movies.len().saturating_add(series.len()));
-    entries.extend(
-        movies
-            .iter()
-            .filter_map(|raw| indexed(raw, IptvKind::Movie)),
-    );
-    entries.extend(
-        series
-            .iter()
-            .filter_map(|raw| indexed(raw, IptvKind::Series)),
-    );
+    let mut entries = Vec::new();
+    for (action, kind) in [("get_vod_streams", IptvKind::Movie), ("get_series", IptvKind::Series)] {
+        let raw = fetch_list(agent, config, action)?;
+        entries.reserve(raw.len());
+        entries.extend(raw.iter().filter_map(|item| indexed(item, kind)));
+    }
     if entries.is_empty() {
         return Err("No movies or series were returned by the IPTV account".into());
     }
@@ -616,7 +689,7 @@ fn fetch_series_info(
     let response = agent
         .get(url.as_str())
         .call()
-        .map_err(|error| format!("IPTV series request failed: {error}"))?;
+        .map_err(|_| "The IPTV series request failed".to_owned())?;
     let body = response
         .into_body()
         .with_config()
@@ -695,6 +768,41 @@ fn fold_accent(c: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banner_index_matches_normalized_movies_and_series() {
+        let entries = vec![
+            Indexed {
+                key: normalize("Pokémon (1997)"),
+                item: IptvSearchItem {
+                    id: "1".into(),
+                    title: "Pokémon (1997)".into(),
+                    image: None,
+                    kind: IptvKind::Series,
+                    extension: None,
+                },
+                tmdb_id: None,
+                imdb_id: None,
+            },
+            Indexed {
+                key: normalize("Dune [4K]"),
+                item: IptvSearchItem {
+                    id: "2".into(),
+                    title: "Dune [4K]".into(),
+                    image: None,
+                    kind: IptvKind::Movie,
+                    extension: None,
+                },
+                tmdb_id: None,
+                imdb_id: None,
+            },
+        ];
+        let catalog = Catalog::index(entries);
+        assert!(catalog.titles.contains(&series_match_key("Pokémon")));
+        assert!(catalog.titles.contains(&series_match_key("Dune")));
+        assert!(!catalog.titles.contains(&series_match_key("Dune: Part Two")));
+        assert_eq!(search(&catalog.entries, "Pokemon")[0].id, "1");
+    }
 
     #[test]
     fn titles_match_without_accents_or_case() {

@@ -186,7 +186,7 @@ fn home_movie_card_opens_its_banner_with_the_synopsis_not_a_search() {
         Some("A story")
     );
     // The rails stay still under the banner, so Back lands on the same title.
-    let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let later = std::time::Instant::now() + crate::state::TMDB_ROTATE_EVERY;
     assert!(!state.rotate_tmdb_rails(later, true));
     // Back returns to the Home card that opened the banner.
     assert!(state.back().is_empty());

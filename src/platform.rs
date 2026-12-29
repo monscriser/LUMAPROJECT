@@ -62,59 +62,81 @@ pub fn runs_as_lg_home() -> bool {
     })
 }
 
-/// A staged Home (webOS 10/11) falls back to restarting per Home key when registration
-/// failed to bring it forward. The marker records the failing Luma version, so a different
-/// release can retry without leaving users permanently on the restart path.
+/// A staged Home records failed raises so SAM can use its restart fallback.
 #[cfg_attr(
     not(all(feature = "webos", target_os = "linux", target_arch = "arm")),
     allow(dead_code)
 )]
 pub const HOME_LIFECYCLE_OFF: &str = "/var/lib/luma-home/no-lifecycle";
 
-#[cfg_attr(
-    not(all(feature = "webos", target_os = "linux", target_arch = "arm")),
-    allow(dead_code)
-)]
-pub fn home_lifecycle_disabled(path: &std::path::Path, version: &str) -> bool {
-    match std::fs::read(path) {
-        // Legacy markers were empty and could survive many releases. Retry once; a failed
-        // foreground check writes the current version before ending the registration.
-        Ok(marker) if marker.is_empty() => {
-            eprintln!("Luma lifecycle: retrying registration after a legacy fallback");
-            false
-        }
-        Ok(marker) => match serde_json::from_slice::<Value>(&marker)
-            .ok()
-            .and_then(|value| value.get("version")?.as_str().map(str::to_owned))
-            .filter(|value| !value.is_empty())
-        {
-            Some(failed_version) if failed_version != version => {
-                eprintln!(
-                    "Luma lifecycle: retrying registration after fallback in {failed_version} (now {version})"
-                );
-                false
-            }
-            Some(_) => true,
-            // Unknown or damaged markers must not silently bypass the safety fallback.
-            None => {
-                eprintln!("Luma lifecycle: unreadable fallback marker contents; keeping fallback");
-                true
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            eprintln!("Luma lifecycle: cannot read fallback marker: {error}; keeping fallback");
-            true
-        }
-    }
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HomeRetry {
+    version: String,
+    #[serde(default)]
+    boot: String,
+    #[serde(default)]
+    retry_at: u64,
 }
+
+const HOME_RETRY_SECONDS: u64 = 5 * 60;
 
 #[cfg_attr(
     not(all(feature = "webos", target_os = "linux", target_arch = "arm")),
     allow(dead_code)
 )]
-pub fn disable_home_lifecycle(path: &std::path::Path, version: &str) -> std::io::Result<()> {
-    std::fs::write(path, json!({"version": version}).to_string())
+pub fn home_retry_clock() -> Option<(String, u64)> {
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
+    let seconds = uptime.split_whitespace().next()?.split('.').next()?.parse().ok()?;
+    Some((boot.trim().to_owned(), seconds))
+}
+
+/// Reserve one retry at a natural process start. If it crashes or never raises a surface,
+/// the reservation keeps subsequent Home presses on the fallback until the next opportunity.
+#[cfg_attr(
+    not(all(feature = "webos", target_os = "linux", target_arch = "arm")),
+    allow(dead_code)
+)]
+pub fn home_lifecycle_allowed(
+    path: &std::path::Path,
+    version: &str,
+    clock: Option<(&str, u64)>,
+) -> bool {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !bytes.is_empty() {
+        let Ok(marker) = serde_json::from_slice::<HomeRetry>(&bytes) else {
+            return false;
+        };
+        if marker.version.is_empty() || marker.boot.is_empty() && marker.retry_at != 0 {
+            return false;
+        }
+        let due = clock.is_some_and(|(boot, now)| {
+            marker.boot != boot || now >= marker.retry_at
+        });
+        if marker.version == version && !due {
+            return false;
+        }
+    }
+    record_home_fallback(path, version, clock).is_ok()
+}
+
+pub fn record_home_fallback(
+    path: &std::path::Path,
+    version: &str,
+    clock: Option<(&str, u64)>,
+) -> Result<(), String> {
+    let (boot, retry_at) = clock.map_or(("", 0), |(boot, now)| {
+        (boot, now.saturating_add(HOME_RETRY_SECONDS))
+    });
+    let marker = HomeRetry {
+        version: version.to_owned(),
+        boot: boot.to_owned(),
+        retry_at,
+    };
+    crate::storage::write_atomic(path, &serde_json::to_vec(&marker).map_err(|e| e.to_string())?)
 }
 
 /// Whether a relaunch actually brought a staged Home (webOS 10/11) to the front. Only the
@@ -136,8 +158,8 @@ impl ForegroundCheck {
     }
 
     /// The compositor focused Luma, or remote input reached it.
-    pub fn confirmed(&mut self) {
-        self.deadline = None;
+    pub fn confirmed(&mut self) -> bool {
+        self.deadline.take().is_some()
     }
 
     /// Whether a pending relaunch has failed by `now`. Reports each failure once.
@@ -240,6 +262,7 @@ pub enum Request {
     Refresh,
     RefreshInputs,
     Launch(String),
+    ResumeApp(String),
     LaunchWithParams {
         id: String,
         params: serde_json::Value,
@@ -249,13 +272,14 @@ pub enum Request {
     TvInput(Option<bool>),
     /// Read (`None`) or set the TV's Soneca (sleep timer) in minutes; zero is off.
     ScreenOffTimer(Option<u32>),
-    /// Temporarily enable maximum picture energy saving, restoring the previous TV value on disable.
+    /// Hardware Screen Dimmer (0 = restore original picture, 1..=3 = dim below minimum).
     EnergySaving {
-        enabled: bool,
-        restore_mode: Option<String>,
+        level: u8,
+        backup: Option<crate::model::DimmerBackup>,
     },
     /// Read the TV's Energy Saving now, so a level changed in LG's own menu is shown.
     ReadEnergySaving,
+    ReapplyDimmer(u8),
     Recent {
         generation: u64,
         command: crate::recents::Command,
@@ -282,8 +306,8 @@ pub enum Response {
         result: Result<bool, String>,
     },
     EnergySaving {
-        enabled: bool,
-        result: Result<String, String>,
+        level: u8,
+        result: Result<Option<crate::model::DimmerBackup>, String>,
     },
     EnergySavingRead(Result<bool, String>),
     Recent {
@@ -294,11 +318,20 @@ pub enum Response {
     IptvStore(Result<crate::iptv_store::IptvStore, String>),
 }
 
+enum CatalogRequest {
+    Refresh,
+    Inputs,
+    IptvStore,
+    Uninstall(String),
+}
+
 pub struct Platform {
     sender: mpsc::Sender<Request>,
+    catalog: mpsc::Sender<CatalogRequest>,
     pub receiver: mpsc::Receiver<Response>,
     pub webos: bool,
     input_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    dimmer_woke: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Platform {
@@ -312,6 +345,12 @@ impl Platform {
             // Subscribe from the native process, off the SDL and inventory threads.
             // Coalesce bursts rather than queueing one inventory request per event.
             thread::spawn(move || {
+                // Prevent LG's 15-min "No Signal Auto Power Off" from shutting down the TV
+                // while resting on MonsLuma Home with an idle HDMI input underneath.
+                let _ = call(
+                    "luna://com.webos.settingsservice/setSystemSettings",
+                    json!({"category":"time", "settings":{"noSignalAutoOff":"off"}}),
+                );
                 if let Err(error) = crate::luna::subscribe(
                     None,
                     "luna://com.webos.service.eim/getAllInputStatus",
@@ -329,12 +368,43 @@ impl Platform {
                 }
             });
         }
+        let (catalog, catalog_requests) = mpsc::channel();
+        let catalog_responses = responses.clone();
+        thread::spawn(move || {
+            let desktop_inventory = demo_inventory();
+            let mut storage = usb::Storage::default();
+            while let Ok(request) = catalog_requests.recv() {
+                let response = match request {
+                    CatalogRequest::Refresh => Response::Inventory(if webos {
+                        inventory(&mut storage)
+                    } else {
+                        Ok((desktop_inventory.clone(), None))
+                    }),
+                    CatalogRequest::Inputs => Response::Inputs(if webos {
+                        input_inventory(&mut storage)
+                    } else {
+                        Ok(desktop_inventory.inputs.clone())
+                    }),
+                    CatalogRequest::Uninstall(id) => {
+                        let result = uninstall_request(&id).and_then(|_| uninstall_native(&id));
+                        Response::Uninstalled { id, result }
+                    }
+                    CatalogRequest::IptvStore => Response::IptvStore(if webos {
+                        crate::iptv_store::read(std::path::Path::new(crate::iptv_store::LOCAL_STORAGE))
+                    } else {
+                        Ok(crate::iptv_store::IptvStore::default())
+                    }),
+                };
+                if catalog_responses.send(response).is_err() {
+                    break;
+                }
+            }
+        });
         thread::spawn(move || {
             let mut desktop_inventory = demo_inventory();
             let mut desktop_tv_input = false;
             let mut desktop_screen_off: u32 = 0;
             let mut desktop_energy_mode = "off".to_owned();
-            let mut storage = usb::Storage::default();
             let mut desktop_recents = if webos {
                 vec![]
             } else {
@@ -371,87 +441,13 @@ impl Platform {
                             result,
                         }
                     }
-                    Request::IptvStore => Response::IptvStore(if webos {
-                        crate::iptv_store::read(std::path::Path::new(
-                            crate::iptv_store::LOCAL_STORAGE,
-                        ))
-                    } else {
-                        Ok(crate::iptv_store::IptvStore::default())
-                    }),
-                    Request::Refresh => Response::Inventory(if webos {
-                        inventory(&mut storage)
-                    } else {
-                        Ok((desktop_inventory.clone(), None))
-                    }),
-                    Request::RefreshInputs => Response::Inputs(if webos {
-                        input_inventory(&mut storage)
-                    } else {
-                        Ok(desktop_inventory.inputs.clone())
-                    }),
+                    Request::IptvStore => Response::IptvStore(Ok(crate::iptv_store::IptvStore::default())),
+                    Request::Refresh => Response::Inventory(Ok((desktop_inventory.clone(), None))),
+                    Request::RefreshInputs => Response::Inputs(Ok(desktop_inventory.inputs.clone())),
                     Request::Uninstall(id) => {
-                        // Validate again at the worker boundary, not just in the UI.
-                        let result = uninstall_request(&id).and_then(|(_, _)| {
-                            if webos {
-                                let command =
-                                    helper_command("uninstall-app", std::slice::from_ref(&id))?;
-                                #[cfg(all(
-                                    feature = "webos",
-                                    target_os = "linux",
-                                    target_arch = "arm"
-                                ))]
-                                let result = crate::luna::call_with_timeout(
-                                    "luna://org.webosbrew.hbchannel.service/exec",
-                                    &json!({"command": command}),
-                                    std::time::Duration::from_secs(20),
-                                );
-                                #[cfg(not(all(
-                                    feature = "webos",
-                                    target_os = "linux",
-                                    target_arch = "arm"
-                                )))]
-                                let result = raw_call(
-                                    "luna://org.webosbrew.hbchannel.service/exec",
-                                    &json!({"command": command}),
-                                );
-                                let result = result
-                                    .and_then(checked_response)
-                                    .and_then(|envelope| command_reply(&envelope))
-                                    .map(|_| ());
-                                if let Err(error) = result {
-                                    // A lost completion reply does not imply the mutation
-                                    // failed. Reconcile against complete inventory reads,
-                                    // never by issuing the uninstall a second time.
-                                    let mut confirmed = false;
-                                    for attempt in 0..3 {
-                                        if attempt > 0 {
-                                            thread::sleep(std::time::Duration::from_millis(500));
-                                        }
-                                        let check = inventory_read(
-                                            "luna://com.webos.applicationManager/listApps",
-                                            "apps",
-                                        )
-                                        .and_then(|apps| inventory_confirms_removal(&apps, &id));
-                                        match check {
-                                            Ok(true) => {
-                                                confirmed = true;
-                                                break;
-                                            }
-                                            Ok(false) => {}
-                                            Err(read_error) => {
-                                                eprintln!("Luma uninstall inventory: {read_error}");
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    if confirmed { Ok(()) } else { Err(error) }
-                                } else {
-                                    Ok(())
-                                }
-                            } else {
-                                desktop_inventory.apps.retain(|app| app.id != id);
-                                desktop_recents.retain(|entry| entry.app.id != id);
-                                Ok(())
-                            }
+                        let result = uninstall_request(&id).map(|_| {
+                            desktop_inventory.apps.retain(|app| app.id != id);
+                            desktop_recents.retain(|entry| entry.app.id != id);
                         });
                         Response::Uninstalled { id, result }
                     }
@@ -470,6 +466,14 @@ impl Platform {
                                 )
                                 .map(|_| ())
                             }
+                        } else {
+                            Ok(())
+                        };
+                        Response::Launched { id, result }
+                    }
+                    Request::ResumeApp(id) => {
+                        let result = if webos {
+                            recent_call(&crate::recents::Command::Launch(id.clone())).map(|_| ())
                         } else {
                             Ok(())
                         };
@@ -515,21 +519,31 @@ impl Platform {
                             Ok(desktop_tv_input)
                         },
                     },
-                    Request::EnergySaving {
-                        enabled,
-                        restore_mode,
-                    } => {
+                    Request::EnergySaving { level, backup } => {
                         let result = if webos {
-                            set_energy_saving(enabled, restore_mode.as_deref())
-                        } else if enabled {
-                            let previous = desktop_energy_mode.clone();
+                            set_dimmer(level, backup)
+                        } else if level > 0 {
                             desktop_energy_mode = "max".into();
-                            Ok(previous)
+                            Ok(Some(backup.unwrap_or_else(|| crate::model::DimmerBackup {
+                                energy_saving: "off".into(),
+                                backlight: Some(70),
+                                oled_light: None,
+                                contrast: Some(85),
+                                brightness: Some(50),
+                                dimension: None,
+                                pwm_duty: Some(170),
+                            })))
                         } else {
-                            desktop_energy_mode = restore_mode.unwrap_or_else(|| "off".into());
-                            Ok(String::new())
+                            desktop_energy_mode = "off".into();
+                            Ok(None)
                         };
-                        Response::EnergySaving { enabled, result }
+                        Response::EnergySaving { level, result }
+                    }
+                    Request::ReapplyDimmer(level) => {
+                        if webos && let Err(error) = reapply_dimmer(level) {
+                            eprintln!("Luma dimmer resume: {error}");
+                        }
+                        continue;
                     }
                     Request::ReadEnergySaving => Response::EnergySavingRead(if webos {
                         read_energy_saving()
@@ -544,19 +558,122 @@ impl Platform {
         });
         Self {
             sender,
+            catalog,
             receiver,
             webos,
             input_changed,
+            dimmer_woke: Default::default(),
         }
     }
 
+    #[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
+    pub fn watch_dimmer_power(&self) {
+        let woke = self.dimmer_woke.clone();
+        thread::spawn(move || {
+            let mut active = false;
+            if let Err(error) = crate::luna::subscribe(
+                None,
+                "luna://com.webos.service.tvpower/power/getPowerState",
+                &json!({"subscribe": true}),
+                std::time::Duration::from_secs(4),
+                move |reply| {
+                    if let Some(state) = reply["state"].as_str() {
+                        let next = state.eq_ignore_ascii_case("active");
+                        if next && !active {
+                            woke.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        active = next;
+                    }
+                },
+            ) {
+                eprintln!("Luma dimmer power: {error}; using Home focus");
+            }
+        });
+    }
+
+    pub fn take_dimmer_wake(&self) -> bool {
+        self.dimmer_woke.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn send(&self, request: Request) {
-        let _ = self.sender.send(request);
+        if !self.webos {
+            let _ = self.sender.send(request);
+            return;
+        }
+        let request = match request {
+            Request::Refresh => CatalogRequest::Refresh,
+            Request::RefreshInputs => CatalogRequest::Inputs,
+            Request::IptvStore => CatalogRequest::IptvStore,
+            Request::Uninstall(id) => CatalogRequest::Uninstall(id),
+            other => {
+                let _ = self.sender.send(other);
+                return;
+            }
+        };
+        let _ = self.catalog.send(request);
     }
 
     pub fn take_input_changed(&self) -> bool {
         self.input_changed
             .swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+fn uninstall_native(id: &str) -> Result<(), String> {
+    let command =
+        helper_command("uninstall-app", &[id.to_owned()])?;
+    #[cfg(all(
+        feature = "webos",
+        target_os = "linux",
+        target_arch = "arm"
+    ))]
+    let result = crate::luna::call_with_timeout(
+        "luna://org.webosbrew.hbchannel.service/exec",
+        &json!({"command": command}),
+        std::time::Duration::from_secs(20),
+    );
+    #[cfg(not(all(
+        feature = "webos",
+        target_os = "linux",
+        target_arch = "arm"
+    )))]
+    let result = raw_call(
+        "luna://org.webosbrew.hbchannel.service/exec",
+        &json!({"command": command}),
+    );
+    let result = result
+        .and_then(checked_response)
+        .and_then(|envelope| command_reply(&envelope))
+        .map(|_| ());
+    if let Err(error) = result {
+        // A lost completion reply does not imply the mutation
+        // failed. Reconcile against complete inventory reads,
+        // never by issuing the uninstall a second time.
+        let mut confirmed = false;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                thread::sleep(std::time::Duration::from_millis(500));
+            }
+            let check = inventory_read(
+                "luna://com.webos.applicationManager/listApps",
+                "apps",
+            )
+            .and_then(|apps| inventory_confirms_removal(&apps, id));
+            match check {
+                Ok(true) => {
+                    confirmed = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(read_error) => {
+                    eprintln!("Luma uninstall inventory: {read_error}");
+                    break;
+                }
+            }
+        }
+        if confirmed { Ok(()) } else { Err(error) }
+    } else {
+        Ok(())
     }
 }
 
@@ -676,17 +793,166 @@ fn tv_input(request: Option<bool>) -> Result<bool, String> {
         .ok_or_else(|| "Invalid TV input status".into())
 }
 
-/// Preserve the user's current Energy Saving setting while the launcher is active.
-/// `max` dims the panel without using `screen_off`, which would blank the TV.
-/// Turn the TV's Energy Saving on (Maximum) or off. The value is set directly rather than restored
-/// from an earlier one: restoring "max" over "max" left the TV on while Luma showed Off.
-fn set_energy_saving(enabled: bool, _restore_mode: Option<&str>) -> Result<String, String> {
-    let value = if enabled { "max" } else { "off" };
+fn parse_i64_setting(val: Option<&Value>) -> Option<i64> {
+    match val {
+        Some(Value::Number(n)) => n.as_i64(),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn read_pwm_duty() -> Option<i64> {
+    if let Ok(s) = std::fs::read_to_string("/sys/class/rtk-pwm/pwm-M-0/duty")
+        && let Ok(v) = s.trim().parse::<i64>()
+    {
+        return Some(v);
+    }
+    let env = call(
+        "luna://org.webosbrew.hbchannel.service/exec",
+        json!({"command": "cat /sys/class/rtk-pwm/pwm-M-0/duty 2>/dev/null || true"}),
+    )
+    .ok()?;
+    env.get("stdoutString")
+        .and_then(Value::as_str)
+        .and_then(|s| s.trim().parse::<i64>().ok())
+}
+
+fn write_pwm_duty(duty: i64, delay_ms: u64) -> Result<(), String> {
+    // Safety clamp: never allow 0 (pitch black) or > 255.
+    let safe = duty.clamp(2, 255);
+    let sleep_cmd = if delay_ms > 0 {
+        format!("usleep {}; ", delay_ms * 1000)
+    } else {
+        String::new()
+    };
+    let cmd = format!(
+        "{sleep_cmd}for d in /sys/class/rtk-pwm/pwm-M-0 /sys/class/rtk-pwm/pwm-M-1; do [ -w \"$d/duty\" ] && echo {safe} > \"$d/duty\" && [ -w \"$d/apply\" ] && echo 1 > \"$d/apply\"; done"
+    );
     call(
-        "luna://com.webos.settingsservice/setSystemSettings",
-        json!({"category":"picture", "settings":{"energySaving":value}}),
+        "luna://org.webosbrew.hbchannel.service/exec",
+        json!({"command": cmd}),
     )?;
-    Ok(value.to_owned())
+    Ok(())
+}
+
+fn read_picture_backup() -> crate::model::DimmerBackup {
+    let mut b = crate::model::DimmerBackup {
+        energy_saving: "off".into(),
+        backlight: Some(70),
+        oled_light: None,
+        contrast: Some(85),
+        brightness: Some(50),
+        dimension: None,
+        pwm_duty: read_pwm_duty(),
+    };
+    if let Ok(current) = call(
+        "luna://com.webos.settingsservice/getSystemSettings",
+        json!({"category":"picture", "keys":["energySaving","backlight","contrast","brightness"]}),
+    ) {
+        if let Some(dim) = current.get("dimension")
+            && dim.is_object()
+        {
+            b.dimension = Some(dim.clone());
+        }
+        if let Some(s) = current.get("settings") {
+            if let Some(es) = s.get("energySaving").and_then(Value::as_str)
+                && !es.is_empty()
+                && es != "screen_off"
+            {
+                b.energy_saving = es.to_owned();
+            }
+            if let Some(bl) = parse_i64_setting(s.get("backlight")) {
+                b.backlight = Some(bl);
+            }
+            if let Some(ct) = parse_i64_setting(s.get("contrast")) {
+                b.contrast = Some(ct);
+            }
+            if let Some(br) = parse_i64_setting(s.get("brightness")) {
+                b.brightness = Some(br);
+            }
+        }
+    }
+    b
+}
+
+/// Hardware LED Backlight Screen Dimmer via LG's Realtek PWM sysfs (`/sys/class/rtk-pwm/pwm-M-*/duty`)
+/// + `energySaving`. Works globally across ALL apps, UI, video planes, DRM and HDMI with 0% CPU.
+/// LG's `energySaving: "max"` stops at duty=13/255; levels 2 & 3 push the physical LED PWM down to
+/// duty=6 (half of LG's minimum) and duty=2 (ultra-dark, safe floor >= 2).
+fn set_dimmer(
+    level: u8,
+    existing_backup: Option<crate::model::DimmerBackup>,
+) -> Result<Option<crate::model::DimmerBackup>, String> {
+    if level == 0 {
+        let b = existing_backup.unwrap_or_else(|| crate::model::DimmerBackup {
+            energy_saving: "off".into(),
+            backlight: Some(70),
+            oled_light: None,
+            contrast: Some(85),
+            brightness: Some(50),
+            dimension: None,
+            pwm_duty: Some(170),
+        });
+        let es = if b.energy_saving.is_empty() || b.energy_saving == "max" || b.energy_saving == "screen_off" {
+            "off"
+        } else {
+            b.energy_saving.as_str()
+        };
+        let _ = call(
+            "luna://com.webos.settingsservice/setSystemSettings",
+            json!({"category":"picture", "settings":{"energySaving": es}}),
+        );
+        // Ensure physical PWM duty returns to the saved normal level (never stuck below 13).
+        let restore_duty = b.pwm_duty.filter(|&d| d >= 13).unwrap_or(170);
+        let _ = write_pwm_duty(restore_duty, 150);
+        return Ok(None);
+    }
+
+    let backup = existing_backup.unwrap_or_else(read_picture_backup);
+    // First put LG's energySaving at "max" (sets pqcontroller floor to duty=13 so it won't fight us),
+    // then override the physical LED PWM duty directly after 180ms.
+    let _ = call(
+        "luna://com.webos.settingsservice/setSystemSettings",
+        json!({"category":"picture", "settings":{"energySaving":"max"}}),
+    );
+    write_pwm_duty(dimmer_duty(level).ok_or("Invalid dimmer level")?, 180)?;
+    Ok(Some(backup))
+}
+
+fn dimmer_duty(level: u8) -> Option<i64> {
+    match level {
+        1 => Some(13), // LG's native minimum
+        2 => Some(6),
+        3 => Some(2), // Safe physical floor
+        _ => None,
+    }
+}
+
+fn reapply_dimmer(level: u8) -> Result<(), String> {
+    let Some(target) = dimmer_duty(level) else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for channel in ["pwm-M-0", "pwm-M-1"] {
+        let directory = std::path::Path::new("/sys/class/rtk-pwm").join(channel);
+        let duty = directory.join("duty");
+        let value = match std::fs::read_to_string(&duty) {
+            Ok(value) => value,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{channel}: {error}")),
+        };
+        if value.trim().parse::<i64>().ok() == Some(target) {
+            continue;
+        }
+        std::fs::write(duty, format!("{target}\n"))
+            .and_then(|()| std::fs::write(directory.join("apply"), b"1\n"))
+            .map_err(|error| format!("{channel}: {error}"))?;
+        changed = true;
+    }
+    if changed {
+        eprintln!("Luma dimmer resume: restored level {level} (PWM {target})");
+    }
+    Ok(())
 }
 
 /// Whether the TV's Energy Saving is on for the picture mode now shown. Any level but Off counts as

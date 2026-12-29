@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><defs><radialGradient id="sky" cx=".78" cy=".45" r=".85"><stop stop-color="#ef8664"/><stop offset=".22" stop-color="#704785"/><stop offset=".52" stop-color="#1d3b63"/><stop offset="1" stop-color="#060e21"/></radialGradient></defs><path fill="url(#sky)" d="M0 0h1920v1080H0z"/></svg>

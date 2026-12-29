@@ -62,6 +62,13 @@ window.MonsServerSync = (function () {
 
     function xhrJson(method, url, token, body, cb) {
         try {
+            var done = cb;
+            cb = function (err, result) {
+                if (!done) return;
+                var fn = done;
+                done = null;
+                fn(err, result);
+            };
             var xhr = new XMLHttpRequest();
             xhr.open(method, url, true);
             xhr.timeout = 9000;
@@ -96,6 +103,8 @@ window.MonsServerSync = (function () {
             for (var i = 0; i < progressList.length; i++) {
                 var r = progressList[i];
                 if (!r) continue;
+                var rTitleLow = String(r.title || '').trim().toLowerCase();
+                if (rTitleLow === 'canal ao vivo' || rTitleLow.indexOf('canal ao vivo') === 0) continue;
                 var isEp = r.media_type === 'episode';
                 var id = isEp ? String(r.episode_id || '') : String(r.xtream_id || '');
                 if (!id) continue;
@@ -105,6 +114,18 @@ window.MonsServerSync = (function () {
                 var newTs = Number(r.updated_at) || 0;
                 if (oldTs > newTs && newTs > 0) continue;
 
+                var sid = isEp ? String(r.series_id || '') : '';
+                var seriesIcon = (existing && existing.icon) || '';
+                if (isEp && sid) {
+                    for (var sk in all) {
+                        if (!Object.prototype.hasOwnProperty.call(all, sk)) continue;
+                        var sv = all[sk];
+                        if (sv && sv.type === 'episode' && String(sv.series_id || '') === sid) {
+                            if (!seriesIcon && sv.icon) seriesIcon = sv.icon;
+                        }
+                    }
+                }
+
                 if (r.completed === 1 || r.manual_override === 'restart' || r.manual_override === 'unwatched') {
                     if (all[key]) {
                         delete all[key];
@@ -112,6 +133,16 @@ window.MonsServerSync = (function () {
                     }
                     if (r.completed === 1 && isEp && r.next_episode_id) {
                         var nextKey = 'e:' + String(r.next_episode_id);
+                        if (sid) {
+                            for (var dk in all) {
+                                if (!Object.prototype.hasOwnProperty.call(all, dk)) continue;
+                                var dv = all[dk];
+                                if (dk !== nextKey && dv && dv.type === 'episode' && String(dv.series_id || '') === sid && (dv.ts || 0) <= newTs) {
+                                    delete all[dk];
+                                    modified = true;
+                                }
+                            }
+                        }
                         if (!all[nextKey] || ((all[nextKey].ts || 0) < newTs)) {
                             all[nextKey] = {
                                 key: nextKey,
@@ -120,10 +151,11 @@ window.MonsServerSync = (function () {
                                 ext: r.extension || 'mp4',
                                 name: r.title || '',
                                 series_name: r.title || '',
-                                series_id: String(r.series_id || ''),
+                                icon: seriesIcon,
+                                series_id: sid,
                                 season: Number(r.next_season) || Number(r.season) || 1,
                                 episode: Number(r.next_episode) || (Number(r.episode) + 1),
-                                pos: 1,
+                                pos: 0, upNext: true,
                                 dur: Number(r.duration_sec) || 0,
                                 ts: newTs
                             };
@@ -131,6 +163,16 @@ window.MonsServerSync = (function () {
                         }
                     }
                 } else if (Number(r.position_sec) > 5) {
+                    if (isEp && sid) {
+                        for (var dk2 in all) {
+                            if (!Object.prototype.hasOwnProperty.call(all, dk2)) continue;
+                            var dv2 = all[dk2];
+                            if (dk2 !== key && dv2 && dv2.type === 'episode' && String(dv2.series_id || '') === sid && (dv2.ts || 0) <= (newTs || Date.now())) {
+                                delete all[dk2];
+                                modified = true;
+                            }
+                        }
+                    }
                     all[key] = {
                         key: key,
                         type: isEp ? 'episode' : 'movie',
@@ -138,8 +180,8 @@ window.MonsServerSync = (function () {
                         ext: r.extension || (existing && existing.ext) || 'mp4',
                         name: r.title || (existing && existing.name) || '',
                         series_name: isEp ? (r.title || (existing && existing.series_name) || '') : undefined,
-                        icon: (existing && existing.icon) || '',
-                        series_id: isEp ? String(r.series_id || '') : undefined,
+                        icon: seriesIcon,
+                        series_id: isEp ? sid : undefined,
                         season: isEp ? (Number(r.season) || 0) : undefined,
                         episode: isEp ? (Number(r.episode) || 0) : undefined,
                         pos: Number(r.position_sec) || 0,
@@ -149,18 +191,30 @@ window.MonsServerSync = (function () {
                     modified = true;
                 }
             }
-            if (modified) Store.set('vod_progress', all);
+            if (modified && !Store.set('vod_progress', all)) throw Error('storage full');
         }
         if (Array.isArray(listChanges) && listChanges.length) {
-            /* Keep a synced list cache available for VOD screens */
-            var synced = Store.get('monsserver_lists_v1', {}) || {};
-            for (var j = 0; j < listChanges.length; j++) {
-                var lc = listChanges[j];
-                if (!lc || !lc.item_key) continue;
-                if (lc.deleted === 1) delete synced[lc.item_key];
-                else synced[lc.item_key] = lc;
-            }
-            Store.set('monsserver_lists_v1', synced);
+            var watch = Store.get('vod_watchlist', []) || [];
+            listChanges.forEach(function (r) {
+                if (r.list_type !== 'my_list' || !r.xtream_id || !/^(movie|series)$/.test(r.media_type)) return;
+                var key = r.media_type + ':' + r.xtream_id;
+                var old = watch.filter(function (e) { return e.key === key; })[0];
+                if (old && old.ts > r.updated_at) return;
+                watch = watch.filter(function (e) { return e.key !== key; });
+                if (Number(r.deleted)) return;
+                var item = old || { key: key, __type: r.media_type };
+                item.ts = Number(r.updated_at);
+                item.name = r.title || item.name;
+                if (r.media_type === 'series') {
+                    item.series_id = r.xtream_id;
+                    item.cover = r.poster || item.cover;
+                } else {
+                    item.stream_id = r.xtream_id;
+                    item.stream_icon = r.poster || item.stream_icon;
+                }
+                watch.unshift(item);
+            });
+            if (!Store.set('vod_watchlist', watch)) throw Error('storage full');
         }
     }
 
@@ -194,26 +248,42 @@ window.MonsServerSync = (function () {
 
         function doPull() {
             var cur = loadState();
-            var since = Number(cur.last_revision) || 0;
+            var since = cur.library_v2 ? Number(cur.last_revision) || 0 : 0;
             xhrJson('GET', url + '/v1/sync/pull?since=' + since + '&limit=200', token, null, function (err, res) {
                 if (err) { finish(err); return; }
-                mergeRemoteIntoLocal(res.progress || [], res.lists || []);
+                if (!res || !Array.isArray(res.progress) || !Array.isArray(res.lists)) return finish('invalid pull');
+                var cursor = Number(res.server_revision);
+                if (res.has_more) {
+                    [res.progress, res.lists].forEach(function (rows) {
+                        if (rows.length >= 200) cursor = Math.min(cursor, Number(rows[rows.length - 1].revision));
+                    });
+                }
+                if (!isFinite(cursor) || (res.has_more && cursor <= since)) return finish('invalid revision');
+                try {
+                    mergeRemoteIntoLocal(res.progress, res.lists);
+                    if ((res.progress.length || res.lists.length) && window.refreshPersonalRails) window.refreshPersonalRails();
+                } catch (e) { return finish(String(e)); }
                 var latest = loadState();
-                latest.last_revision = Math.max(since, Number(res.server_revision) || since);
+                latest.library_v2 = true;
+                latest.last_revision = cursor;
                 saveState(latest);
-                finish(null);
+                if (res.has_more && loadState().last_revision === cursor) return doPull();
+                finish(pushError);
             });
         }
 
+        var pushError = null;
         if (s.pending_events.length > 0 || s.pending_lists.length > 0) {
             var payload = {
                 events: s.pending_events.slice(0, 100),
                 list_changes: s.pending_lists.slice(0, 100)
             };
             xhrJson('POST', url + '/v1/sync/push', token, payload, function (err) {
-                if (err) { finish(err); return; }
+                if (err) { pushError = err; doPull(); return; }
                 var cur = loadState();
-                cur.pending_events = cur.pending_events.slice(payload.events.length);
+                cur.pending_events = cur.pending_events.filter(function (ev) {
+                    return !payload.events.some(function (sent) { return sent.event_id === ev.event_id; });
+                });
                 cur.pending_lists = cur.pending_lists.slice(payload.list_changes.length);
                 saveState(cur);
                 doPull();
@@ -294,7 +364,7 @@ window.MonsServerSync = (function () {
             var s = loadState();
             if (s.server_url && s.device_token) { if (cb) cb(s); return; }
             var xhr = new XMLHttpRequest();
-            xhr.open('GET', 'dist/js/core/monsserver-cfg.json', true);
+            xhr.open('GET', (/\/pages\//.test(location.pathname) ? '../' : '') + 'dist/js/core/monsserver-cfg.json', true);
             xhr.timeout = 3000;
             xhr.onreadystatechange = function () {
                 if (xhr.readyState !== 4) return;
@@ -329,4 +399,14 @@ window.MonsServerSync = (function () {
         configure: configure,
         getState: loadState
     };
+}());
+
+(function () {
+    function pull() {
+        if (!document.hidden) window.MonsServerSync.syncNow(false);
+    }
+    setTimeout(pull, 100);
+    setInterval(pull, 45000);
+    document.addEventListener('visibilitychange', pull);
+    window.addEventListener('online', pull);
 }());

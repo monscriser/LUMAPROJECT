@@ -2,12 +2,14 @@
 //!
 //! Posters are downloaded and decoded on a worker, so the SDL/render thread only uploads
 //! finished pixels. The rails request what they show now, each poster is in flight at most
-//! once, and a failed download is not retried during the session.
+//! once. The poster workers also reuse compressed TMDB artwork across launches.
 
 use image::RgbaImage;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    io::Cursor,
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{Cursor, Read},
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
@@ -32,6 +34,9 @@ const WP_THUMB_PREFIX: &str = "wp-thumb:";
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 1024;
 const MAX_ALLOC: u64 = 16 * 1024 * 1024;
+/// Keep disk usage below 24 MiB. TMDB posters are generally much smaller than this per-file cap.
+const DISK_SLOTS: u64 = 128;
+const DISK_POSTER_BYTES: u64 = 192 * 1024;
 
 /// Backdrop width for the movie detail banner. A w780 frame stays well inside MAX_BYTES.
 const BACKDROP_SIZE: &str = "w780";
@@ -47,6 +52,24 @@ pub fn backdrop_key(backdrop_path: &str) -> Option<String> {
     sized_key(BACKDROP_SIZE, backdrop_path)
 }
 
+pub fn hero_key(path: &str, full_hd: bool) -> Option<String> {
+    sized_key(if full_hd { "original" } else { "w1280" }, path)
+}
+pub fn is_remote_texture(key: &str) -> bool {
+    [PREFIX, JW_PREFIX, WP_THUMB_PREFIX]
+        .iter()
+        .any(|p| key.starts_with(p))
+}
+pub fn is_hero(key: &str) -> bool {
+    key.starts_with("tmdb-poster:original/") || key.starts_with("tmdb-poster:w1280/")
+}
+fn disk_limit(key: &str) -> u64 {
+    if is_hero(key) {
+        MAX_BYTES
+    } else {
+        DISK_POSTER_BYTES
+    }
+}
 fn sized_key(size: &str, path: &str) -> Option<String> {
     let trimmed = path.trim();
     // Accept both relative TMDB paths ("/abc.jpg") and full TMDB image URLs synced from MonsFlix.
@@ -108,20 +131,26 @@ fn url(key: &str) -> Option<String> {
     None
 }
 
-/// Downloads and decodes posters on parallel worker threads (LIFO priority so currently visible
-/// banners & favorites always load first and never stall behind older tabs).
+#[derive(Default)]
+struct PosterJobs {
+    visible: VecDeque<String>,
+    upcoming: Option<String>,
+}
+
+/// Visible images always take priority. Only one worker can prepare an upcoming banner.
 pub struct PosterFetcher {
-    queue: Arc<(Mutex<VecDeque<String>>, Condvar)>,
+    queue: Arc<(Mutex<PosterJobs>, Condvar)>,
     replies: mpsc::Receiver<(String, Option<RgbaImage>)>,
 }
 
 impl PosterFetcher {
-    pub fn new() -> Self {
-        let queue = Arc::new((Mutex::new(VecDeque::<String>::new()), Condvar::new()));
+    pub fn new(disk_cache: Option<PathBuf>) -> Self {
+        let queue = Arc::new((Mutex::new(PosterJobs::default()), Condvar::new()));
         let (sender, replies) = mpsc::sync_channel(24);
         for worker_idx in 0..WORKER_COUNT {
             let queue = Arc::clone(&queue);
             let sender = sender.clone();
+            let disk_cache = disk_cache.clone();
             let _ = thread::Builder::new()
                 .name(format!("tmdb-posters-{worker_idx}"))
                 .spawn(move || {
@@ -133,24 +162,26 @@ impl PosterFetcher {
                         .build()
                         .new_agent();
                     loop {
-                        let key = {
+                        let (key, display) = {
                             let (lock, cvar) = &*queue;
                             let mut q = match lock.lock() {
                                 Ok(g) => g,
                                 Err(_) => break,
                             };
-                            while q.is_empty() {
+                            while q.visible.is_empty() && (worker_idx != 0 || q.upcoming.is_none())
+                            {
                                 q = match cvar.wait(q) {
                                     Ok(g) => g,
                                     Err(_) => return,
                                 };
                             }
-                            // Pop from back (LIFO): most recently requested visible cards load first
-                            q.pop_back()
+                            match q.visible.pop_back() {
+                                Some(key) => (key, true),
+                                None => (q.upcoming.take().expect("upcoming job"), false),
+                            }
                         };
-                        let Some(key) = key else { continue };
-                        let image = url(&key).and_then(|url| fetch(&agent, &url));
-                        if sender.send((key, image)).is_err() {
+                        let image = fetch(&agent, &key, disk_cache.as_deref());
+                        if display && sender.send((key, image)).is_err() {
                             break;
                         }
                     }
@@ -162,13 +193,30 @@ impl PosterFetcher {
     pub fn request(&self, key: String) {
         let (lock, cvar) = &*self.queue;
         if let Ok(mut q) = lock.lock() {
-            q.retain(|existing| existing != &key);
-            if q.len() >= MAX_QUEUE_LEN {
-                q.pop_front();
+            if q.upcoming.as_ref() == Some(&key) {
+                q.upcoming = None;
             }
-            q.push_back(key);
+            q.visible.retain(|existing| existing != &key);
+            if q.visible.len() >= MAX_QUEUE_LEN {
+                q.visible.pop_front();
+            }
+            q.visible.push_back(key);
             cvar.notify_one();
         }
+    }
+
+    pub fn prefetch(&self, key: String) -> bool {
+        let (lock, cvar) = &*self.queue;
+        if let Ok(mut q) = lock.lock()
+            && q.visible.is_empty()
+            && q.upcoming.is_none()
+        {
+            q.upcoming = Some(key);
+            // Other workers are only eligible for visible posters.
+            cvar.notify_all();
+            return true;
+        }
+        false
     }
 
     pub fn try_recv(&self) -> Option<(String, Option<RgbaImage>)> {
@@ -176,30 +224,82 @@ impl PosterFetcher {
     }
 }
 
-impl Default for PosterFetcher {
-    fn default() -> Self {
-        Self::new()
+fn cache_path(directory: &Path, key: &str) -> Option<PathBuf> {
+    if is_hero(key) {
+        let (size, name) = key.strip_prefix(PREFIX)?.split_once('/')?;
+        if sized_key(size, &format!("/{name}")).as_deref() != Some(key) {
+            return None;
+        }
+        let mut hash = DefaultHasher::new();
+        key.hash(&mut hash);
+        return Some(directory.join(format!("hero-{}.poster", hash.finish() % 5)));
     }
+    let path = key.strip_prefix(PREFIX)?.strip_prefix(SIZE)?;
+    let name = path.strip_prefix('/')?;
+    if sized_key(SIZE, &format!("/{name}")).as_deref() != Some(key) {
+        return None;
+    }
+    let mut hash = DefaultHasher::new();
+    key.hash(&mut hash);
+    Some(directory.join(format!("{:03}.poster", hash.finish() % DISK_SLOTS)))
 }
 
-fn fetch(agent: &ureq::Agent, url: &str) -> Option<RgbaImage> {
-    let response = agent.get(url).call().ok()?;
+fn read_cached(path: &Path, key: &str) -> Option<RgbaImage> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > disk_limit(key) {
+        return None;
+    }
+    let mut contents = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(disk_limit(key) + 1)
+        .read_to_end(&mut contents)
+        .ok()?;
+    if contents.len() as u64 > disk_limit(key) {
+        return None;
+    }
+    let bytes = contents.strip_prefix(key.as_bytes())?.strip_prefix(b"\n")?;
+    decode_for(key, bytes)
+}
+
+fn store_cached(path: &Path, key: &str, bytes: &[u8]) {
+    if (key.len() + 1 + bytes.len()) as u64 > disk_limit(key) {
+        return;
+    }
+    let mut contents = Vec::with_capacity(key.len() + 1 + bytes.len());
+    contents.extend_from_slice(key.as_bytes());
+    contents.push(b'\n');
+    contents.extend_from_slice(bytes);
+    let _ = crate::storage::write_atomic(path, &contents);
+}
+
+fn fetch(agent: &ureq::Agent, key: &str, disk_cache: Option<&Path>) -> Option<RgbaImage> {
+    let path = disk_cache.and_then(|directory| cache_path(directory, key));
+    if let Some(image) = path.as_deref().and_then(|path| read_cached(path, key)) {
+        return Some(image);
+    }
+    let url = url(key)?;
+    let response = agent.get(&url).call().ok()?;
     let bytes = response
         .into_body()
         .with_config()
         .limit(MAX_BYTES)
         .read_to_vec()
         .ok()?;
-    decode(&bytes)
+    let image = decode_for(key, &bytes)?;
+    if let Some(path) = path {
+        store_cached(&path, key, &bytes);
+    }
+    Some(image)
 }
 
-fn decode(bytes: &[u8]) -> Option<RgbaImage> {
+fn decode_for(key: &str, bytes: &[u8]) -> Option<RgbaImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
+    limits.max_image_width = Some(if is_hero(key) { 1920 } else { MAX_DIMENSION });
+    limits.max_image_height = Some(if is_hero(key) { 1080 } else { MAX_DIMENSION });
     limits.max_alloc = Some(MAX_ALLOC);
     reader.limits(limits);
     Some(reader.decode().ok()?.into_rgba8())
@@ -272,6 +372,39 @@ impl PosterCache {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cinema_hd_decode_is_bounded_and_does_not_expand_poster_limits() {
+        let key = hero_key("/a.jpg", true).unwrap();
+        let mut data = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1920, 1080)
+            .write_to(&mut data, image::ImageFormat::Jpeg)
+            .unwrap();
+        assert_eq!(
+            decode_for(&key, data.get_ref()).unwrap().dimensions(),
+            (1920, 1080)
+        );
+        assert!(decode_for("poster", data.get_ref()).is_none());
+        assert!(hero_key("/../invalid.jpg", false).is_none());
+    }
+    #[test]
+    fn disk_cache_requires_the_same_poster_key() {
+        let directory =
+            std::env::temp_dir().join(format!("luma-poster-disk-{}", std::process::id()));
+        let first = key("/first.jpg").unwrap();
+        let second = key("/second.jpg").unwrap();
+        let path = cache_path(&directory, &first).unwrap();
+        let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels.clone())
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        store_cached(&path, &first, png.get_ref());
+        assert_eq!(read_cached(&path, &first), Some(pixels));
+        assert!(read_cached(&path, &second).is_none());
+        assert!(cache_path(&directory, &backdrop_key("/first.jpg").unwrap()).is_none());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     use super::*;
 
     #[test]
@@ -314,9 +447,9 @@ mod tests {
         RgbaImage::from_pixel(2, 3, image::Rgba([9, 8, 7, 255]))
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let image = decode(&png).unwrap();
+        let image = decode_for("poster", &png).unwrap();
         assert_eq!((image.width(), image.height()), (2, 3));
-        assert!(decode(b"<html>not a poster</html>").is_none());
+        assert!(decode_for("poster", b"<html>not a poster</html>").is_none());
     }
 
     #[test]

@@ -60,7 +60,12 @@ if (weights.error || weights.status !== 0) {
 await fs.copyFile(path.join(source, 'fonts/ofl.txt'), path.join(out, 'font-license.txt'));
 await fs.copyFile(path.join(source, 'fonts/noto-ofl.txt'), path.join(out, 'font-cjk-license.txt'));
 
-for (const file of ['midnight.svg']) {
+// Translucent scrims keep controls legible even on white TMDB backdrops.
+for (const name of ['pulso','horizonte']) {
+ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540"><defs><linearGradient id="x"><stop stop-color="#080d1b" stop-opacity=".90"/><stop offset=".34" stop-color="#081122" stop-opacity=".55"/><stop offset=".68" stop-color="#061426" stop-opacity="0"/></linearGradient><linearGradient id="y" x2="0" y2="1"><stop stop-color="#081022" stop-opacity=".45"/><stop offset=".24" stop-color="#080d19" stop-opacity="0"/><stop offset=".63" stop-color="#080e1b" stop-opacity="0"/><stop offset="1" stop-color="'+(name==='pulso'?'#111218':'#060d1c')+'"/></linearGradient></defs><path fill="url(#x)" d="M0 0h960v540H0z"/><path fill="url(#y)" d="M0 0h960v540H0z"/></svg>';
+ await sharp(Buffer.from(svg)).png().toFile(path.join(out,name+'-shade.png'));
+}
+for (const file of ['midnight.svg', 'mare.png', 'geada.png', 'estacao.png', 'pulso.png','florada.png','brasa.png','coral.png', 'horizonte.svg']) {
   const id = path.parse(file).name;
   const input = path.join(source, 'wallpapers', file);
   for (const scale of highResolution ? [1, 2] : [1]) {
@@ -77,6 +82,10 @@ for (const file of ['midnight.svg']) {
       width,
       height,
     });
+    if (['pulso','brasa','coral','florada'].includes(id)) {
+      await sharp(input).resize(width, Math.round(width * 560 / 1920), {fit:'cover'}).jpeg({quality:94})
+        .toFile(path.join(out,id+'-hero.jpg'));
+    }
     const data = await image.png().toBuffer();
     await sharp(data)
       .jpeg({ quality: 96 })
@@ -87,7 +96,16 @@ for (const file of ['midnight.svg']) {
     <path fill="#17191c" d="M0 0h1920v1080H0z"/><image href="data:image/png;base64,${data.toString('base64')}" width="1920" height="1080" opacity=".92"/><path fill="url(#h)" d="M0 0h1920v1080H0z"/><path fill="url(#v)" d="M0 0h1920v1080H0z"/></svg>`;
     // This generated SVG embeds a trusted bundled photograph; its data URL can
     // exceed libxml's default 10 MiB attribute limit at 4K.
-    await sharp(Buffer.from(shaded), { unlimited: true })
+    const wallpaper = id === 'geada'
+      ? shaded.replace(/<linearGradient id="v".*?<\/linearGradient>/,
+          '<linearGradient id="v" x2="0" y2="1"><stop stop-color="#020c1b" stop-opacity=".93"/><stop offset=".35" stop-color="#041328" stop-opacity=".82"/><stop offset=".55" stop-color="#041931" stop-opacity=".34"/><stop offset=".83" stop-color="#031224" stop-opacity=".75"/><stop offset="1" stop-color="#030d1c" stop-opacity=".95"/></linearGradient>')
+          .replace('stop-opacity=".42"', 'stop-opacity="0"')
+      : id === 'estacao' ? shaded.replace('stop-opacity=".42"','stop-opacity=".94"').replace('offset=".63" stop-color="#111317" stop-opacity=".86"','offset=".63" stop-color="#160d09" stop-opacity=".50"') : id === 'mare'
+      ? shaded.replace(/<linearGradient id="v".*?<\/linearGradient>/,
+          '<linearGradient id="v" x2="0" y2="1"><stop stop-color="#010a1c" stop-opacity=".75"/><stop offset=".22" stop-color="#010a1c" stop-opacity="0"/><stop offset=".50" stop-color="#030915" stop-opacity="0"/><stop offset=".8" stop-color="#030915" stop-opacity=".65"/><stop offset="1" stop-color="#030915" stop-opacity=".97"/></linearGradient>')
+          .replace('stop-opacity=".42"', 'stop-opacity=".75"')
+      : shaded;
+    await sharp(Buffer.from(wallpaper), { unlimited: true })
       .jpeg({ quality: 96 })
       .toFile(path.join(out, 'wallpapers', `${id}${scale === 2 ? '@2x' : ''}.jpg`));
   }

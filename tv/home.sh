@@ -10,14 +10,14 @@ fi
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$SCRIPT")" && pwd) || exit 1
 COMMAND=${1:-boot}
 case "$COMMAND" in
-  enable|disable|restore|status|apply|boot|early|pin|unpin|startup-home|raise) ;;
+  enable|disable|restore|status|apply|boot|early|pin|unpin|startup-home|raise|cover-logo) ;;
   *) printf '%s\n' 'Usage: home.sh enable [APP_DIR] [HOME_ID] | disable | restore | status | startup-home on|off' >&2; exit 1 ;;
 esac
 [ "$(id -u)" = 0 ] || { printf '%s\n' 'Run as root.' >&2; exit 1; }
 # boot only schedules the copied $STATE/home.sh apply, which checks for the helper itself; the
 # early and pin fast paths are shell only.
 case "$COMMAND" in
-  boot|early|pin|raise) ;;
+  boot|early|pin|raise|cover-logo) ;;
   *) [ -x "$SCRIPT_DIR/luma-helper" ] ||
     { printf '%s\n' 'The native Luma TV helper is missing.' >&2; exit 1; } ;;
 esac
@@ -92,6 +92,74 @@ pin_lastinput() {
     return 1
   fi
 }
+# webOS 25's Quick Start+ cover renders its own app title even when SAM has a splash image.
+# Add the installed mark only for our staged Home, with the system text as a fallback.
+cover_logo() {
+  cover=/usr/lib/qml/CoverUI/UserInterfaceLayer/Containers/MainView.qml
+  output=$STATE/wake-cover.qml
+  case "$1" in
+    off)
+      [ -f "$output" ] && [ -f "$cover" ] || return 0
+      grep -Fq " $cover " /proc/mounts || return 0
+      [ "$(stat -c '%d %i' "$output")" = "$(stat -c '%d %i' "$cover")" ] || return 0
+      umount "$cover"
+      return
+      ;;
+    on) ;;
+    *) return 1 ;;
+  esac
+  [ -f "$STATE/startup-home" ] && [ -r "$STATE/boot-logo.png" ] || return 0
+  grep -q '"method": "manifest"' "$STATE/state.json" || return 0
+  grep -q '"enabled": true' "$STATE/state.json" || return 0
+  grep -Eq '"homeId": "com\.webos\.app\.home"' "$STATE/state.json" || return 0
+  [ -f "$cover" ] || return 0
+  if grep -Fq " $cover " /proc/mounts; then
+    [ -f "$output" ] && [ "$(stat -c '%d %i' "$output")" = "$(stat -c '%d %i' "$cover")" ]
+    return
+  fi
+  temporary=$(mktemp "$STATE/wake-cover.XXXXXX") || return 1
+  if ! awk '
+    !inserted && /^[[:space:]]+Text[[:space:]]*\{/ {
+      print "        Image {"
+      print "            id: monsLumaWakeMark"
+      print "            anchors.horizontalCenter: parent.horizontalCenter"
+      print "            width: styleSheet.getRValue(160)"
+      print "            height: width"
+      print "            fillMode: Image.PreserveAspectFit"
+      print "            source: \"file:///var/lib/luma-home/boot-logo.png\""
+      print "            visible: !systemProperties.supportsBNO && !systemProperties.isStolenDevice"
+      print "                     && !!systemProperties.appToLaunch"
+      print "                     && systemProperties.appToLaunch.id === \"com.webos.app.home\""
+      print "                     && status === Image.Ready"
+      print "        }"
+      print ""
+      inserted = 1
+    }
+    /objectName: "mainTitle"/ { title_object++ }
+    /^[[:space:]]+id: logoText[[:space:]]*$/ { loading_object++ }
+    /visible: systemProperties\.appNameToLaunch !== undefined && logoText\.visible/ {
+      column = index($0, "visible: ")
+      $0 = substr($0, 1, column + 8) "!monsLumaWakeMark.visible && " substr($0, column + 9)
+      title_rule++
+    }
+    /visible: !systemProperties\.supportsBNO.*hasConfiguration/ {
+      column = index($0, "visible: ")
+      $0 = substr($0, 1, column + 8) "!monsLumaWakeMark.visible && " substr($0, column + 9)
+      loading_rule++
+    }
+    { print }
+    END {
+      if (inserted != 1 || title_object != 1 || loading_object != 1 ||
+          title_rule != 1 || loading_rule != 1) exit 1
+    }
+  ' "$cover" >"$temporary" || ! chmod 644 "$temporary" || ! mv -f "$temporary" "$output"; then
+    rm -f "$temporary"
+    return 1
+  fi
+  mount --bind "$output" "$cover"
+}
+
+if [ "$COMMAND" = cover-logo ]; then cover_logo "${2:-on}"; exit $?; fi
 # The boot fast path uses the JSON prepared when the owner opts in; restoration uses the native
 # helper's JSON parser, never a key-order-dependent text substitution.
 if [ "$COMMAND" = pin ]; then pin_lastinput; exit; fi
@@ -151,6 +219,7 @@ if [ "$COMMAND" = early ]; then
   exit 0
 fi
 if [ "$COMMAND" = boot ]; then
+  cover_logo on || printf '%s wake cover: logo unavailable\n' "$(date)" >>"$STATE/boot.log"
   # The early helper has already mounted Luma during this boot.
   if [ -f "$MARKER" ] && grep -q " $EXE " /proc/mounts; then exit 0; fi
   if grep -q ' /usr/palm/applications/com.webos.app.home ' /proc/mounts; then
@@ -172,45 +241,51 @@ if [ "$COMMAND" = raise ]; then
   # Both methods. At power-on the TV keeps its last input (or LG's Home, with preload) in front, and
   # Luma stays hidden until a Home launch. Launching Home while Luma already is Home is a relaunch:
   # Luma then refreshes its inventory and shows its loading screen again, and the focus can be lost
-  # on the way. So Home is launched only while another app or input is in front. The foreground app
-  # is read from the TV, not from Luma's heartbeat: a jailed Luma writes its log where this shell
-  # cannot see it, which made the old heartbeat check relaunch Home for ever.
+  # on the way. The one-shot startup raise puts Luma over the TV's carried-forward app or input.
+  # There are no later retries or focus watchdogs, so apps and inputs selected after startup stay.
+  # Missing SAM replies are treated as unknown and never trigger a launch.
   front_app() {
-    luna-send -n 1 -w 5000 luna://com.webos.applicationManager/getForegroundAppInfo '{}' </dev/null 2>/dev/null |
-      sed -n 's/.*"appId":"\([^"]*\)".*/\1/p'
+    reply=$(luna-send -n 1 -w 5000 luna://com.webos.applicationManager/getForegroundAppInfo '{}' </dev/null 2>/dev/null) || {
+      printf '%s\n' __unknown__
+      return
+    }
+    printf '%s\n' "$reply" | grep -Eq '"returnValue"[[:space:]]*:[[:space:]]*true' || {
+      printf '%s\n' __unknown__
+      return
+    }
+    printf '%s\n' "$reply" | sed -n 's/.*"appId":"\([^"]*\)".*/\1/p'
   }
   raise_home() {
-    [ "$(front_app)" = com.webos.app.home ] && return 1
+    front=$(front_app)
+    case "$front" in
+      com.webos.app.home) printf '%s raise: Home already in front (%s)\n' "$(date)" "$1" >>"$STATE/boot.log"; return 1 ;;
+      __unknown__) printf '%s raise: foreground unknown; left screen alone (%s)\n' "$(date)" "$1" >>"$STATE/boot.log"; return 1 ;;
+      *) ;;
+    esac
     luna-send -n 1 -w 5000 luna://com.webos.applicationManager/launch '{"id":"com.webos.app.home"}' </dev/null >/dev/null 2>&1
     printf '%s raise: Home launched (%s)\n' "$(date)" "$1" >>"$STATE/boot.log"
   }
-  # Waits up to 30 s for a Luma process, then checks twice; the second check covers a Luma that is
-  # still starting during the first.
+  # Wait for the staged Home process, then raise it once for this startup. Later app/input
+  # selections belong to the user; no background focus watchdog runs after this launch.
   i=0
   while [ $i -lt 15 ] && ! pidof monsluma >/dev/null 2>&1; do
     i=$((i + 1))
     sleep 2
   done
   sleep 15
-  for attempt in 1 2; do
-    raise_home "attempt $attempt" || printf '%s raise: Home already in front (attempt %s)\n' "$(date)" "$attempt" >>"$STATE/boot.log"
-    sleep 25
-  done
-  # Focus watchdog, two minutes after the checks: the TV can switch to its last input (sala: HDMI2) or to
-  # a screen saver, which puts another app in front. Relaunch Home at most every 20 s while another app
-  # is in front; do nothing while Home is.
-  end=$(( $(cut -d. -f1 /proc/uptime) + 120 ))
-  last=0
-  while [ "$(cut -d. -f1 /proc/uptime)" -lt "$end" ]; do
-    sleep 10
-    [ "$(front_app)" = com.webos.app.home ] && continue
-    now=$(cut -d. -f1 /proc/uptime)
-    [ $((now - last)) -ge 20 ] || continue
-    last=$now
-    raise_home "watchdog" >/dev/null
-  done
+  raise_home "startup"
   exit 0
 fi
 exec 9>"$STATE/lock"
 flock -n 9 || { printf '%s\n' 'Luma Home integration is already being changed.' >&2; exit 1; }
+case "$COMMAND/${2:-}" in
+  disable/*|restore/*|startup-home/off) cover_logo off || exit $? ;;
+esac
+case "$COMMAND/${2:-}" in
+  enable/*|startup-home/on)
+    "$SCRIPT_DIR/luma-helper" home "$COMMAND" "${2:-$SCRIPT_DIR}" "${3:-}" || exit $?
+    cover_logo on || printf '%s wake cover: logo unavailable\n' "$(date)" >>"$STATE/boot.log"
+    exit 0
+    ;;
+esac
 exec "$SCRIPT_DIR/luma-helper" home "$COMMAND" "${2:-$SCRIPT_DIR}" "${3:-}"

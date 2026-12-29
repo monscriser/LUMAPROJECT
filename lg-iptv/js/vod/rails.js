@@ -113,27 +113,7 @@ function renderRails() {
     elRails.innerHTML = '';
     railIndex = 0; cardIndex = 0;
 
-    // Continue Watching first (never recycled)
-    var cw = continueWatching();
-    if (cw.length) {
-        var cwRail = makeRail('Continue Watching', '', '');
-        cwRail.dataset.loaded = '1';
-        cwRail.dataset.keep = '1';
-        var track = cwRail.querySelector('.vod-rail-track');
-        cw.forEach(function (e) { track.appendChild(makeCard(e, 'progress')); });
-        elRails.appendChild(cwRail);
-    }
-
-    // My List (saved titles, both types)
-    var wl = loadWatchlist();
-    if (wl.length) {
-        var wlRail = makeRail('My List', '', '');
-        wlRail.dataset.loaded = '1';
-        wlRail.dataset.keep = '1';
-        var wtrack = wlRail.querySelector('.vod-rail-track');
-        wl.forEach(function (e) { wtrack.appendChild(makeCard(e, e.__type)); });
-        elRails.appendChild(wlRail);
-    }
+    insertPersonalRails();
 
     /* Starred categories float to the top, in the order they were starred,
        and keep their star in the title so it's obvious why they're there
@@ -200,4 +180,41 @@ function loadType(type) {
         cats[type] = [];
         showStatus('Could not load categories.', false);
     });
+}
+
+function refreshPersonalRails() {
+    var before = railEls(), active = before[railIndex];
+    if (!before.length) return;
+    before.forEach(function (r) {
+        if (r.dataset.keep === '1') elRails.removeChild(r);
+    });
+    insertPersonalRails();
+    var index = railEls().indexOf(active);
+    if (index >= 0) railIndex = index;
+    if (zone === 'rails') paintRailFocus();
+}
+
+function insertPersonalRails() {
+    var anchor = elRails.firstChild;
+    var cw = continueWatching();
+    if (cw.length) {
+        var cwRail = makeRail('Continue Watching', '', '');
+        cwRail.dataset.loaded = '1';
+        cwRail.dataset.keep = '1';
+        var track = cwRail.querySelector('.vod-rail-track');
+        cw.forEach(function (e) { track.appendChild(makeCard(e, 'progress')); });
+        elRails.insertBefore(cwRail, anchor);
+    }
+
+    // My List (saved titles, both types)
+    var wl = loadWatchlist();
+    if (wl.length) {
+        var wlRail = makeRail('My List', '', '');
+        wlRail.dataset.loaded = '1';
+        wlRail.dataset.keep = '1';
+        var wtrack = wlRail.querySelector('.vod-rail-track');
+        wl.forEach(function (e) { wtrack.appendChild(makeCard(e, e.__type)); });
+        elRails.insertBefore(wlRail, anchor);
+    }
+
 }

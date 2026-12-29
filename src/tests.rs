@@ -48,7 +48,7 @@ mod attributions_tests;
 
 fn ready() -> State {
     let mut state = State::new(Preferences::default());
-    // The shipped default location is a device seed; tests start with no weather configured.
+    // Tests start with no weather configured.
     state.preferences.weather_location = None;
     // Placement tests were written against the arrangement before the TV layout became the
     // default, so they keep its cells: greeting top left, weather in the cell below it.
@@ -152,16 +152,20 @@ fn animations_are_paced_when_vsync_is_unavailable() {
 
 #[test]
 fn tv_app_and_device_settings_launches_are_quiet_and_guarded() {
-    for id in ["netflix", "com.palm.app.settings"] {
+    for (id, resume) in [("netflix", true), ("com.palm.app.settings", false)] {
         let mut state = ready();
         let mut requests = Vec::new();
-        crate::launch_app(&mut state, true, id.into(), |request| {
+        crate::launch_app(&mut state, true, id.into(), resume, |request| {
             requests.push(request)
         });
         assert!(state.launching);
         assert!(state.notice.is_none());
-        assert!(matches!(&requests[..], [crate::Request::Launch(app)] if app == id));
-        crate::launch_app(&mut state, true, id.into(), |_| {
+        assert!(match &requests[..] {
+            [crate::Request::ResumeApp(app)] if resume => app == id,
+            [crate::Request::Launch(app)] if !resume => app == id,
+            _ => false,
+        });
+        crate::launch_app(&mut state, true, id.into(), resume, |_| {
             panic!("a pending launch must not be sent twice")
         });
         assert!(state.notice.is_none());
@@ -172,7 +176,7 @@ fn tv_app_and_device_settings_launches_are_quiet_and_guarded() {
 fn desktop_app_and_device_settings_launches_keep_preview_notices() {
     for id in ["netflix", "com.palm.app.settings"] {
         let mut state = ready();
-        crate::launch_app(&mut state, false, id.into(), |_| {
+        crate::launch_app(&mut state, false, id.into(), false, |_| {
             panic!("desktop previews must not call TV services")
         });
         assert!(!state.launching);
@@ -200,6 +204,7 @@ fn scroll_preview_launches_still_show_a_notice_without_sending_requests() {
             &mut state,
             webos,
             "com.luma.scroll-preview.000".into(),
+            true,
             |_| panic!("scroll-preview placeholders must never launch"),
         );
         assert!(!state.launching);
@@ -256,6 +261,28 @@ fn ui_sounds_default_off_and_toggle_without_moving_controls() {
 fn manage_apps(state: &mut State) {
     state.open(2);
     state.section = crate::state::APPS_SECTION;
+}
+
+#[test]
+fn automatic_home_inventory_refresh_coalesces_lifecycle_events() {
+    let now = Instant::now();
+    let mut last = None;
+    assert!(!crate::home_inventory_due(&mut last, true, now));
+    assert!(crate::home_inventory_due(&mut last, false, now));
+    assert!(!crate::home_inventory_due(&mut last, false, now + Duration::from_secs(29)));
+    assert!(crate::home_inventory_due(&mut last, false, now + Duration::from_secs(30)));
+}
+
+#[test]
+fn home_resume_preserves_a_focused_dock_tile() {
+    let mut state = ready();
+    state.preferences.favorites = Some(vec!["youtube.leanback.v4".into(), "netflix".into()]);
+    state.open(0);
+    state.focus = Target::App("netflix".into());
+    state.home_scroll = 10.;
+    assert!(state.resume_home().is_empty());
+    assert_eq!(state.focus, Target::App("netflix".into()));
+    assert_eq!(state.home_scroll, 10.);
 }
 
 #[test]
@@ -1994,11 +2021,14 @@ fn deletion_completion_does_not_steal_focus_after_dismissal() {
 
 #[test]
 fn main_ui_launches_directly_and_settings_opens_management() {
-    for page in [0, 1] {
+    for (page, effect) in [
+        (0, Effect::ResumeApp("netflix".into())),
+        (1, Effect::Launch("netflix".into())),
+    ] {
         let mut state = ready();
         state.open(page);
         state.focus = Target::App("netflix".into());
-        assert_eq!(state.activate(), vec![Effect::Launch("netflix".into())]);
+        assert_eq!(state.activate(), vec![effect]);
         assert!(state.overlay.is_none());
         assert_eq!(state.focus, Target::App("netflix".into()));
     }
@@ -2759,41 +2789,37 @@ fn home_lifecycle_replies_map_for_both_registration_versions() {
 }
 
 #[test]
-fn home_lifecycle_fallback_retries_legacy_and_other_versions_but_not_current_failures() {
-    use crate::platform::{disable_home_lifecycle, home_lifecycle_disabled};
+fn staged_home_retries_once_after_cooldown_or_reboot() {
+    use crate::platform::{home_lifecycle_allowed, record_home_fallback};
     let directory = std::env::temp_dir().join(format!(
         "luma-lifecycle-fallback-test-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&directory).unwrap();
     let marker = directory.join("no-lifecycle");
-    assert!(!home_lifecycle_disabled(&marker, "3.6.2"));
+    let allowed = |version, boot, now| home_lifecycle_allowed(&marker, version, Some((boot, now)));
+    assert!(allowed("3.6.2", "boot-a", 10));
 
-    // A legacy empty marker no longer disables registration indefinitely.
-    std::fs::write(&marker, b"").unwrap();
-    assert!(!home_lifecycle_disabled(&marker, "3.6.2"));
+    for legacy in ["", r#"{"version":"3.6.2"}"#] {
+        std::fs::write(&marker, legacy).unwrap();
+        assert!(allowed("3.6.2", "boot-a", 10));
+        assert!(!allowed("3.6.2", "boot-a", 11));
+    }
+    record_home_fallback(&marker, "3.6.2", Some(("boot-a", 20))).unwrap();
+    assert!(!allowed("3.6.2", "boot-a", 319));
+    assert!(allowed("3.6.2", "boot-a", 320));
+    assert!(!allowed("3.6.2", "boot-a", 321));
+    assert!(allowed("3.6.2", "boot-b", 10));
+    assert!(!allowed("3.6.2", "boot-b", 11));
+    assert!(allowed("3.6.3", "boot-b", 12));
+    assert!(!home_lifecycle_allowed(&marker, "3.6.3", None));
 
-    // A failed retry records this release. Repeated launches retain the safety fallback.
-    disable_home_lifecycle(&marker, "3.6.2").unwrap();
-    assert!(home_lifecycle_disabled(&marker, "3.6.2"));
-    assert!(home_lifecycle_disabled(&marker, "3.6.2"));
-
-    // Upgrades (and switching releases) retry; merely reading does not erase the marker.
-    assert!(!home_lifecycle_disabled(&marker, "3.6.3"));
-    assert!(!home_lifecycle_disabled(&marker, "3.6.1"));
-    assert!(home_lifecycle_disabled(&marker, "3.6.2"));
-    disable_home_lifecycle(&marker, "3.6.3").unwrap();
-    assert!(home_lifecycle_disabled(&marker, "3.6.3"));
-
-    // Malformed, unknown and unreadable markers fail safe instead of retrying endlessly.
     for contents in ["broken", "{}", r#"{"version":null}"#, r#"{"version":""}"#] {
         std::fs::write(&marker, contents).unwrap();
-        assert!(home_lifecycle_disabled(&marker, "3.6.3"), "{contents}");
+        assert!(!allowed("3.6.3", "boot-b", 1_000), "{contents}");
     }
-    assert!(home_lifecycle_disabled(&directory, "3.6.3"));
-    assert!(disable_home_lifecycle(&directory, "3.6.3").is_err());
-    std::fs::remove_file(marker).unwrap();
-    std::fs::remove_dir(directory).unwrap();
+    assert!(!home_lifecycle_allowed(&directory, "3.6.3", Some(("boot-b", 1_000))));
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -4620,10 +4646,10 @@ fn screen_off_timer_is_blank_until_armed_then_counts_down_and_switches_off() {
 }
 
 #[test]
-fn tmdb_rails_hold_still_while_a_card_has_focus_and_move_on_after_twelve_seconds() {
+fn tmdb_rails_hold_still_while_a_card_has_focus_and_rotate_after_one_minute() {
     let mut state = State::new(Preferences::default());
     let start = Instant::now();
-    let due = crate::state::TMDB_ROTATE_EVERY + Duration::from_secs(1);
+    let due = Duration::from_secs(60);
     assert!(!state.rotate_tmdb_rails(start, true));
 
     // Due, but a card has focus: nothing moves, and the timer restarts.
@@ -4631,8 +4657,8 @@ fn tmdb_rails_hold_still_while_a_card_has_focus_and_move_on_after_twelve_seconds
     assert!(!state.rotate_tmdb_rails(start + due, true));
     assert_eq!(state.tmdb_rotation, 0);
     state.focus = Target::Nav(0);
-    assert!(!state.rotate_tmdb_rails(start + due + Duration::from_secs(5), true));
-    assert!(state.rotate_tmdb_rails(start + due + crate::state::TMDB_ROTATE_EVERY, true));
+    assert!(!state.rotate_tmdb_rails(start + due + Duration::from_secs(59), true));
+    assert!(state.rotate_tmdb_rails(start + due + due, true));
     assert_eq!(state.tmdb_rotation, 1);
 
     // Off Home, the rails hold still too.

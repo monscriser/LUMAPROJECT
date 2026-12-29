@@ -872,6 +872,8 @@ impl<'a, S: System> Home<'a, S> {
             manifest["visible"] = json!(false);
             manifest["lockable"] = json!(false);
             manifest["appCategory"] = json!(["home"]);
+            // CoverUI waits for networking by default, even during Quick Start+ resume.
+            manifest["needNetworkToLaunchOnBoot"] = json!(false);
             // The staged Home registers through registerNativeApp (lifecycle v1). A v2 key from
             // Luma's own manifest makes SAM refuse that registration.
             if let Some(fields) = manifest.as_object_mut() {

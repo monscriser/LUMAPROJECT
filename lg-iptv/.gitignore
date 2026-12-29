@@ -10,3 +10,6 @@ output/
 # Local-only dev cruft (never part of a webOS app)
 .venv/
 .claude/
+
+# Local TV profiles and credentials
+/config/
