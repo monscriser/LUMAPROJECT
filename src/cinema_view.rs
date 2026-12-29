@@ -35,7 +35,6 @@ fn cinema_home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateT
             ),
         );
     }
-    let loaded = image.is_some();
     if let Some(path) = image {
         out.cover_image(path, banner, if coral { 24. } else { 0. });
     } else if pulso {
@@ -56,18 +55,7 @@ fn cinema_home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateT
         if coral { 24. } else { 0. },
         false,
     );
-    if pulso && let Some(item) = feature {
-        if !coral
-            && !loaded
-            && let Some(key) = item
-                .release
-                .poster_key
-                .as_ref()
-                .filter(|k| state.tmdb_posters.is_ready(k))
-        {
-            out.shape(banner, 0., c(0x090e1b, 0.65));
-            out.cover_image(key.clone(), Rect::new(1280., 44., 302., 452.), 18.);
-        }
+    if pulso && feature.is_some() {
         let n = state.weekly.len().min(5);
         for i in 0..n {
             out.shape(

@@ -768,6 +768,9 @@ pub struct State {
     pub recents: crate::recents::Recents,
     pub tv_input: TvInput,
     pub energy_saving_busy: bool,
+    pub local_hour: u8,
+    cinema_retry: Option<Instant>,
+    pending_cinema: Option<bool>,
     /// The screen-off timer Luma set on the TV; `None` while it is off.
     pub screen_off_timer: Option<ScreenOffTimer>,
     pub screen_off_busy: bool,
@@ -910,6 +913,9 @@ impl State {
             screen_off_busy: false,
             media: MediaTab::default(),
             energy_saving_busy: false,
+            local_hour: 12,
+            cinema_retry: None,
+            pending_cinema: None,
         }
     }
 
@@ -1432,15 +1438,10 @@ impl State {
         if let Some(key) = self.cinema_image() {
             keys.push(key);
         }
-        if self.preferences.home_theme == "coral" {
-            if let Some(k) = self.weekly.queued_image() {
-                keys.push(k.clone());
-            }
-        } else if (self.movie_theme() || self.preferences.home_theme == "pulso")
-            && let Some(item) = self.weekly.current()
-            && let Some(key) = item.release.poster_key.clone()
+        if (self.movie_theme() || self.preferences.home_theme == "pulso")
+            && let Some(key) = self.weekly.queued_image()
         {
-            keys.push(key);
+            keys.push(key.clone());
         }
         keys
     }
@@ -2803,8 +2804,20 @@ impl State {
         apps
     }
 
+    pub fn station_settings(&self) -> bool {
+        self.page == Page::Settings && self.preferences.home_theme == "estacao"
+    }
+
+    fn content_bottom(&self) -> f32 {
+        if self.station_settings() {
+            self.dock_y() - 48.
+        } else {
+            1080.
+        }
+    }
+
     pub fn content_viewport(&self) -> Rect {
-        Rect::new(64., 108.8, 1792., 1080. - 108.8)
+        Rect::new(64., 108.8, 1792., self.content_bottom() - 108.8)
     }
 
     fn scroll_bottom(&self) -> f32 {
@@ -2867,7 +2880,7 @@ impl State {
             left - HOME_DOCK_PADDING,
             content.y,
             tiles + 2. * HOME_DOCK_PADDING,
-            content.h,
+            1080. - content.y,
         )
     }
     pub fn grid_button_x(&self) -> f32 {
@@ -2895,7 +2908,7 @@ impl State {
     }
 
     pub fn app_settings_viewport(&self) -> Rect {
-        Rect::new(620., 148.8, 1160., 1080. - 148.8)
+        Rect::new(620., 148.8, 1160., self.content_bottom() - 148.8)
     }
 
     pub fn backgrounds_viewport(&self) -> Rect {
@@ -2904,7 +2917,12 @@ impl State {
     }
 
     pub fn attributions_viewport(&self) -> Rect {
-        Rect::new(640., 164.8, 1120., 1080. - 164.8 - SETTINGS_BOTTOM_PADDING)
+        Rect::new(
+            640.,
+            164.8,
+            1120.,
+            self.content_bottom() - 164.8 - SETTINGS_BOTTOM_PADDING,
+        )
     }
 
     fn scroll_attributions(&mut self, controls: &[Control], delta: f32) {
@@ -5103,6 +5121,9 @@ impl State {
     /// setting is ignored: that change reports its own result.
     pub fn dimmer_level_label(&self) -> &'static str {
         let pt = self.preferences.language == crate::i18n::Language::Pt;
+        if self.preferences.cinema_brightness {
+            return "Cinema";
+        }
         match self.preferences.dimmer_level {
             1 => {
                 if pt {
@@ -5137,12 +5158,81 @@ impl State {
         }
     }
 
+    fn scheduled_level(hour: u8) -> u8 {
+        match hour {
+            6..=18 => 0,
+            19..=22 => 1,
+            _ => 2,
+        }
+    }
+
+    pub fn cinema_brightness_tick(&mut self, hour: u8) -> Vec<Effect> {
+        self.local_hour = hour;
+        if !self.preferences.cinema_brightness
+            || self.energy_saving_busy
+            || self
+                .cinema_retry
+                .is_some_and(|deadline| Instant::now() < deadline)
+        {
+            return vec![];
+        }
+        self.apply_brightness(Self::scheduled_level(hour), true)
+    }
+
+    fn cycle_brightness(&mut self) -> Vec<Effect> {
+        if self.energy_saving_busy {
+            return vec![];
+        }
+        if self.preferences.cinema_brightness {
+            return self.apply_brightness(1, false);
+        }
+        if self.preferences.dimmer_level == 0 {
+            return self.apply_brightness(Self::scheduled_level(self.local_hour), true);
+        }
+        self.apply_brightness((self.preferences.dimmer_level + 1) % 4, false)
+    }
+
+    fn cinema_notice(&mut self) {
+        self.notify(if self.preferences.language == crate::i18n::Language::Pt {
+            "Modo Cinema · 19h Noturno 1 · 23h Noturno 2 · 6h Normal"
+        } else {
+            "Cinema · 19:00 Night 1 · 23:00 Night 2 · 06:00 Normal"
+        });
+    }
+
+    fn apply_brightness(&mut self, level: u8, cinema: bool) -> Vec<Effect> {
+        if self.preferences.dimmer_level == level {
+            if self.preferences.cinema_brightness == cinema {
+                return vec![];
+            }
+            self.preferences.cinema_brightness = cinema;
+            self.dirty = true;
+            if cinema {
+                self.cinema_notice();
+            } else {
+                self.notify(self.dimmer_level_label());
+            }
+            return vec![Effect::Save];
+        }
+        self.pending_cinema = Some(cinema);
+        self.energy_saving_busy = true;
+        self.dirty = true;
+        vec![Effect::EnergySaving {
+            level,
+            backup: self.preferences.dimmer_backup.clone(),
+        }]
+    }
+
     /// Emergency / quick restore (e.g. holding the Red button for 3 seconds): turns off Screen
     /// Dimmer and restores the TV's saved original picture settings.
     pub fn restore_dimmer(&mut self) -> Vec<Effect> {
         if self.energy_saving_busy {
             return vec![];
         }
+        if self.preferences.cinema_brightness && self.preferences.dimmer_level == 0 {
+            return self.apply_brightness(0, false);
+        }
+        self.pending_cinema = Some(false);
         self.energy_saving_busy = true;
         self.dirty = true;
         vec![Effect::EnergySaving {
@@ -5178,14 +5268,21 @@ impl State {
         result: Result<Option<crate::model::DimmerBackup>, String>,
     ) -> Vec<Effect> {
         self.energy_saving_busy = false;
+        let mode = self.pending_cinema.take();
         let pt = self.preferences.language == crate::i18n::Language::Pt;
         match result {
             Ok(backup) => {
+                self.cinema_retry = None;
+                if let Some(cinema) = mode {
+                    self.preferences.cinema_brightness = cinema;
+                }
                 self.preferences.dimmer_level = level;
                 self.preferences.dimmer_backup = backup;
                 self.preferences.energy_saving_restore_mode = (level > 0).then(|| "max".to_owned());
                 self.dirty = true;
-                if level == 0 {
+                if self.preferences.cinema_brightness {
+                    self.cinema_notice();
+                } else if level == 0 {
                     self.notify(if pt {
                         "Brilho restaurado"
                     } else {
@@ -5203,6 +5300,7 @@ impl State {
                 vec![Effect::Save]
             }
             Err(error) => {
+                self.cinema_retry = Some(Instant::now() + std::time::Duration::from_secs(60));
                 eprintln!("MonsLuma Dimmer: {error}");
                 self.notify(self.preferences.language.t("energySavingError"));
                 vec![]
@@ -6703,18 +6801,7 @@ impl State {
                         self.dirty = true;
                         return vec![Effect::ScreenOffTimer(Some(0))];
                     }
-                    ENERGY_SAVING_SETTING => {
-                        if self.energy_saving_busy {
-                            return vec![];
-                        }
-                        let next_level = (self.preferences.dimmer_level + 1) % 4;
-                        self.energy_saving_busy = true;
-                        self.dirty = true;
-                        return vec![Effect::EnergySaving {
-                            level: next_level,
-                            backup: self.preferences.dimmer_backup.clone(),
-                        }];
-                    }
+                    ENERGY_SAVING_SETTING => return self.cycle_brightness(),
                     9 => {
                         self.reset_icon_cache = true;
                         return vec![];

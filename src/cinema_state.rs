@@ -53,7 +53,8 @@ impl State {
                 } else {
                     ""
                 },
-                self.preferences.home_theme == "coral",
+                self.preferences.home_theme == "coral"
+                    || (webos && !self.preferences.tmdb_api_key.trim().is_empty()),
             );
         }
         let active =
@@ -148,7 +149,9 @@ impl State {
             && (matches!(d, Right) || (matches!(d, Left) && self.weekly.index > 0))
             && self.weekly.len() > 1
         {
-            if self.preferences.home_theme == "coral" {
+            if self.preferences.home_theme == "coral"
+                || !self.preferences.tmdb_api_key.trim().is_empty()
+            {
                 self.weekly.queue_banner(matches!(d, Right), true);
             } else {
                 self.weekly.advance(matches!(d, Right));

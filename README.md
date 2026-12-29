@@ -4,11 +4,19 @@ Launcher nativo em Rust/SDL2 para Smart TVs LG webOS (fork de [ecklf/lg-luma](ht
 
 > **Privacidade:** Nenhuma credencial pessoal de IPTV, token, chave de pareamento, servidor privado ou localização pessoal está incluída neste repositório ou na release.
 
-[Baixar o MonsLuma 0.4.5](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.5/com.monsluma_0.4.5_arm.ipk) · [Baixar o LG-IPTV 1.0.35](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.5/com.sharktie.iptv_custom_1.0.35_all.ipk)
+[Baixar o MonsLuma 0.4.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.6/com.monsluma_0.4.6_arm.ipk) · [Baixar o LG-IPTV 1.0.35](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.6/com.sharktie.iptv_custom_1.0.35_all.ipk)
 
 ---
 
-## MonsLuma 0.4.5
+## Novidades do MonsLuma 0.4.6
+
+- **Brilho** agora inclui o Modo Cinema. Com o brilho em Desligado, pressione OK uma vez para ativar. O horário local da TV determina o nível. Das 6h às 19h, o brilho fica normal. Às 19h começa o Noturno 1 e às 23h o Noturno 2. Pressione OK novamente para voltar aos níveis manuais. Segure o botão vermelho por 3 segundos para restaurar o brilho.
+- **Estação** mantém a dock visível no menu rápido e em Ajustes. O controle continua navegando nas opções do menu.
+- **Inicialização** prioriza a primeira tela, adia o carregamento do catálogo e evita decodificar o papel de parede inteiro uma segunda vez quando há uma miniatura.
+- **Banners** usam até oito espaços em disco e reutilizam até 32 resultados de busca de imagens por 30 minutos. Pulso, Florada e Brasa passam a preparar a próxima imagem como o Coral quando há uma chave TMDB configurada. O título e o link mudam junto com a imagem.
+- **LG-IPTV** segue na versão 1.0.35. Quem já usa essa versão só precisa atualizar o launcher.
+
+## Temas e navegação
 
 Em **Ajustes → Temas**, escolha Geada, Maré, Estação, Horizonte, Pulso, Florada, Brasa ou Coral.
 

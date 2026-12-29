@@ -772,6 +772,8 @@ pub struct Preferences {
     /// Hardware Screen Dimmer level: 0 = Off, 1 = Night 1, 2 = Night 2, 3 = Ultra Dark.
     #[serde(default)]
     pub dimmer_level: u8,
+    #[serde(default)]
+    pub cinema_brightness: bool,
     /// Original picture settings captured before enabling dimmer_level > 0.
     #[serde(default)]
     pub dimmer_backup: Option<DimmerBackup>,
@@ -876,6 +878,7 @@ impl Default for Preferences {
             tmdb_api_key: String::new(),
             energy_saving_restore_mode: None,
             dimmer_level: 0,
+            cinema_brightness: false,
             dimmer_backup: None,
             iptv_server_url: String::new(),
             iptv_username: String::new(),

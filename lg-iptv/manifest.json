@@ -6,7 +6,7 @@
   "iconUri": "https://raw.githubusercontent.com/monscriser/LUMAPROJECT/main/lg-iptv/icon.png",
   "sourceUrl": "https://github.com/monscriser/LUMAPROJECT/tree/main/lg-iptv",
   "rootRequired": false,
-  "ipkUrl": "https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.5/com.sharktie.iptv_custom_1.0.35_all.ipk",
+  "ipkUrl": "https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.6/com.sharktie.iptv_custom_1.0.35_all.ipk",
   "ipkHash": {
     "sha256": "4a8d9f905f506c6d18b2e7a022e0d4c7d9b63008f2f3fec285f035dff5deeee2"
   },

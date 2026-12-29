@@ -570,6 +570,12 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
     match state.page {
         Page::Home => home(&mut out, state, assets, now),
         Page::Apps => library(&mut out, state, assets, now),
+        Page::Settings if state.station_settings() => {
+            out.draw.push(Draw::Clip(Some(viewport)));
+            settings(&mut out, state, assets);
+            out.draw.push(Draw::Clip(None));
+            station_dock_preview(&mut out, state, assets);
+        }
         Page::Settings => settings(&mut out, state, assets),
     }
     if let Some(error) = &state.error
@@ -1626,7 +1632,24 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
     favorites_dock(out, state, assets);
     if state.overlay.is_none() {
         dock_status_pills(out, state, assets);
+    } else if state.preferences.home_theme == "estacao"
+        && matches!(state.overlay, Some(Overlay::Settings | Overlay::Inputs))
+    {
+        let count = out.controls.len();
+        dock_status_pills(out, state, assets);
+        out.controls.truncate(count);
     }
+}
+
+// Settings owns focus. Keep the Home strip visible without duplicating app targets.
+fn station_dock_preview(out: &mut Scene, state: &State, assets: &Assets) {
+    let count = out.controls.len();
+    let start = out.draw.len();
+    favorites_dock(out, state, assets);
+    out.draw.push(Draw::Clip(None));
+    horizontal_actions(out, state, assets);
+    out.controls.truncate(count);
+    out.fade(start, 0.82, 1.);
 }
 
 fn home_grid_cell_rect(position: WidgetPosition) -> Rect {
@@ -7413,6 +7436,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn station_settings_reserves_a_visible_noninteractive_dock() {
+        let assets = assets();
+        let mut state = State::new(Preferences::default());
+        state.preferences.home_theme = "estacao".into();
+        state.open(2);
+        assert!(state.station_settings());
+        let viewport = state.content_viewport();
+        assert!(viewport.y + viewport.h < state.dock_y() - 40.);
+        let dock = state.dock_viewport_for(2);
+        assert!(dock.y + dock.h >= state.dock_y() + 122.);
+        let mut scene = Scene::new();
+        settings(&mut scene, &state, &assets);
+        let before = (scene.draw.len(), scene.controls.len());
+        station_dock_preview(&mut scene, &state, &assets);
+        assert!(scene.draw.len() > before.0);
+        assert_eq!(scene.controls.len(), before.1);
     }
 
     #[test]

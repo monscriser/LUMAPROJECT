@@ -98,7 +98,30 @@ impl Artwork {
         let _ = std::thread::Builder::new()
             .name("horizonte".into())
             .spawn(move || {
-                let _ = tx.send(search(&name, &poster, &lang, &api, source, season));
+                // Remember successful resolutions across rotations without retaining credentials.
+                static MEMO: std::sync::Mutex<Vec<(String, Instant, String)>> =
+                    std::sync::Mutex::new(Vec::new());
+                let id = format!("{source:?}|{season:?}|{lang:?}|{name:?}|{poster:?}");
+                if let Ok(cache) = MEMO.lock()
+                    && let Some((_, _, key)) = cache
+                        .iter()
+                        .rev()
+                        .find(|(k, t, _)| k == &id && t.elapsed() < Duration::from_secs(1800))
+                {
+                    let _ = tx.send(Some(key.clone()));
+                    return;
+                }
+                let result = search(&name, &poster, &lang, &api, source, season);
+                if let Some(key) = &result
+                    && let Ok(mut cache) = MEMO.lock()
+                {
+                    cache.retain(|(k, t, _)| k != &id && t.elapsed() < Duration::from_secs(1800));
+                    if cache.len() >= 32 {
+                        cache.remove(0);
+                    }
+                    cache.push((id, Instant::now(), key.clone()));
+                }
+                let _ = tx.send(result);
             });
         changed
     }
@@ -459,7 +482,7 @@ impl Rotation {
         focused: bool,
         language: &str,
         token: &str,
-        coral: bool,
+        preload: bool,
     ) -> bool {
         if !active || self.items.is_empty() {
             self.since = None;
@@ -471,7 +494,7 @@ impl Rotation {
         if focused {
             self.since = None;
         }
-        if coral {
+        if preload {
             if self.queued.is_none()
                 && self
                     .since
@@ -481,8 +504,13 @@ impl Rotation {
             }
             if let Some(q) = &mut self.queued {
                 let r = &self.items[q.index].release;
+                let kind = if r.media_type == ReleaseMediaType::Movie {
+                    "movie"
+                } else {
+                    "tv"
+                };
                 q.art
-                    .resolve(&r.title, &r.id, language, token, Some(("movie", r.tmdb_id)));
+                    .resolve(&r.title, &r.id, language, token, Some((kind, r.tmdb_id)));
             }
         } else {
             self.queued = None;
@@ -500,7 +528,7 @@ impl Rotation {
         let changed = self
             .art
             .resolve(&r.title, &r.id, language, token, Some((kind, r.tmdb_id)));
-        changed || (due && !coral)
+        changed || (due && !preload)
     }
 }
 

@@ -269,8 +269,16 @@ fn automatic_home_inventory_refresh_coalesces_lifecycle_events() {
     let mut last = None;
     assert!(!crate::home_inventory_due(&mut last, true, now));
     assert!(crate::home_inventory_due(&mut last, false, now));
-    assert!(!crate::home_inventory_due(&mut last, false, now + Duration::from_secs(29)));
-    assert!(crate::home_inventory_due(&mut last, false, now + Duration::from_secs(30)));
+    assert!(!crate::home_inventory_due(
+        &mut last,
+        false,
+        now + Duration::from_secs(29)
+    ));
+    assert!(crate::home_inventory_due(
+        &mut last,
+        false,
+        now + Duration::from_secs(30)
+    ));
 }
 
 #[test]
@@ -2818,7 +2826,11 @@ fn staged_home_retries_once_after_cooldown_or_reboot() {
         std::fs::write(&marker, contents).unwrap();
         assert!(!allowed("3.6.3", "boot-b", 1_000), "{contents}");
     }
-    assert!(!home_lifecycle_allowed(&directory, "3.6.3", Some(("boot-b", 1_000))));
+    assert!(!home_lifecycle_allowed(
+        &directory,
+        "3.6.3",
+        Some(("boot-b", 1_000))
+    ));
     std::fs::remove_dir_all(directory).unwrap();
 }
 
@@ -4960,4 +4972,42 @@ fn replaying_a_title_moves_it_to_the_front_and_the_list_is_capped() {
         state.preferences.iptv_recents.len(),
         crate::iptv_search::MAX_RECENTS
     );
+}
+
+#[test]
+fn cinema_brightness_tracks_local_time_and_restores_daylight() {
+    let mut s = State::new(Preferences::default());
+    s.focus = Target::Setting(crate::state::ENERGY_SAVING_SETTING);
+    assert!(s.cinema_brightness_tick(15).is_empty());
+    s.activate();
+    assert!(s.preferences.cinema_brightness);
+    assert_eq!(s.dimmer_level_label(), "Cinema");
+    for (hour, level) in [(18, 0), (19, 1), (22, 1), (23, 2), (0, 2), (5, 2), (6, 0)] {
+        let actions = s.cinema_brightness_tick(hour);
+        if level == s.preferences.dimmer_level {
+            assert!(actions.is_empty());
+        } else {
+            assert!(
+                matches!(actions.as_slice(), [Effect::EnergySaving { level: v, .. }] if *v == level)
+            );
+            assert!(s.cinema_brightness_tick(hour).is_empty());
+            s.energy_saving_response(level, Ok(None));
+        }
+        assert_eq!(s.preferences.dimmer_level, level);
+    }
+    s.restore_dimmer();
+    assert!(!s.preferences.cinema_brightness);
+    assert!(s.cinema_brightness_tick(23).is_empty());
+}
+
+#[test]
+fn cinema_brightness_failed_activation_keeps_manual_mode() {
+    let mut s = State::new(Preferences::default());
+    s.focus = Target::Setting(crate::state::ENERGY_SAVING_SETTING);
+    s.cinema_brightness_tick(23);
+    s.activate();
+    assert!(s.energy_saving_busy);
+    s.energy_saving_response(2, Err("fixture".into()));
+    assert!(!s.preferences.cinema_brightness);
+    assert_eq!(s.preferences.dimmer_level, 0);
 }

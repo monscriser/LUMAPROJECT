@@ -1035,7 +1035,7 @@ fn run() -> Result<(), String> {
         state.set_online_wallpapers_dir(dir.to_path_buf());
         state.set_monsserver_dir(dir.to_path_buf());
     }
-    state.warm_iptv_catalog();
+    let mut catalog_pending = true;
     if let Some(version) = &options.test_update_version {
         eprintln!(
             "Luma update preview: simulated version {version}; public release check disabled"
@@ -1508,6 +1508,23 @@ fn run() -> Result<(), String> {
             last_minute = Some(clock_slot);
             state.dirty = true;
         }
+        if catalog_pending && (presented > 0 || startup.elapsed() >= Duration::from_secs(2)) {
+            state.warm_iptv_catalog();
+            catalog_pending = false;
+        }
+        let brightness = state.cinema_brightness_tick(now.hour());
+        if !brightness.is_empty() {
+            running &= effects(
+                brightness,
+                &mut state,
+                &platform,
+                &preferences_path,
+                &weather_service,
+                &wallpaper_service,
+                &webhook_service,
+                &updates,
+            );
+        }
         state.tick();
         if let Some(effect) = state.tv_input_due() {
             running &= effects(
@@ -1898,8 +1915,10 @@ fn run() -> Result<(), String> {
             visible,
             OffsetDateTime::now_utc().unix_timestamp(),
         );
-        let active_bg = assets.background(&state, &state.preferences.background);
-        state.sync_home_contrast(&active_bg);
+        if !state.cinema_home() {
+            let active_bg = assets.background(&state, &state.preferences.background);
+            state.sync_home_contrast(&active_bg);
+        }
         let tmdb_changed = state.tmdb_tick(visible);
         state.dirty |= tmdb_changed;
         state.cinema_tick(visible && focused, webos);
@@ -1921,7 +1940,14 @@ fn run() -> Result<(), String> {
         state.dirty |= state
             .tmdb_posters
             .sync(&poster_keys, |key| renderer.has_image(key));
-        if visible && state.cinema_home() && state.preferences.home_theme == "coral" {
+        if visible
+            && focused
+            && state.cinema_home()
+            && state.preferences.home_theme != "horizonte"
+            && state.overlay.is_none()
+            && !state.iptv_search.open
+            && !state.recents_open()
+        {
             state.dirty |= state.weekly.commit_banner(|k| renderer.has_image(k));
         }
         for key in state.tmdb_posters.take_requests() {

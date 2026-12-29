@@ -204,7 +204,12 @@ pub fn load_saved_list(base: &Path) -> Vec<SavedWallpaper> {
     };
     let mut items: Vec<SavedWallpaper> = serde_json::from_str(&raw).unwrap_or_default();
     // Keep only entries whose permanent wallpaper.jpg still exists on disk
-    items.retain(|w| wallpapers_root(base).join(&w.id).join("wallpaper.jpg").exists());
+    items.retain(|w| {
+        wallpapers_root(base)
+            .join(&w.id)
+            .join("wallpaper.jpg")
+            .exists()
+    });
     items
 }
 
@@ -218,7 +223,12 @@ fn save_saved_list(base: &Path, list: &[SavedWallpaper]) {
 
 /// Center-crops any image to 16:9, downscales to at most 1920x1080, and encodes as static JPEG
 /// compatible with webOS 5, adapting quality to stay in the 150–400 KB range.
-pub fn encode_16x9_jpeg(img: &RgbaImage, max_w: u32, max_h: u32, target_max_bytes: usize) -> Result<Vec<u8>, String> {
+pub fn encode_16x9_jpeg(
+    img: &RgbaImage,
+    max_w: u32,
+    max_h: u32,
+    target_max_bytes: usize,
+) -> Result<Vec<u8>, String> {
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return Err("Invalid image dimensions".into());
@@ -335,7 +345,15 @@ fn region_is_bright(
 
 /// Measures the luminance of the greeting, weather and clock areas of a wallpaper image.
 pub fn measure_home_contrast(path: &Path) -> HomeContrast {
-    let Ok(bytes) = fs::read(path) else {
+    // Reuse the packaged preview instead of decoding a second full-screen JPEG on startup.
+    let preview = path
+        .parent()
+        .filter(|p| p.ends_with("wallpapers"))
+        .and_then(|p| Some(p.parent()?.join("thumbnails").join(path.file_name()?)));
+    let Some(bytes) = preview
+        .and_then(|p| fs::read(p).ok())
+        .or_else(|| fs::read(path).ok())
+    else {
         return HomeContrast::default();
     };
     let Ok(img) = image::load_from_memory(&bytes) else {
@@ -433,7 +451,8 @@ impl OnlineWallpaperService {
                             item,
                             active_background,
                         } => {
-                            let res = download_and_install(&agent, &base, &item, &active_background);
+                            let res =
+                                download_and_install(&agent, &base, &item, &active_background);
                             OnlineWallpaperEvent::Downloaded { item, result: res }
                         }
                     };
@@ -587,7 +606,8 @@ fn fetch_bing_archive(
     agent: &ureq::Agent,
     category: WallpaperCategory,
 ) -> Result<Vec<OnlineWallpaperItem>, String> {
-    let url = "https://raw.githubusercontent.com/npanuhin/Bing-Wallpaper-Archive/master/api/US/en.json";
+    let url =
+        "https://raw.githubusercontent.com/npanuhin/Bing-Wallpaper-Archive/master/api/US/en.json";
     let resp = agent
         .get(url)
         .header("User-Agent", "MonsLuma/0.1")
@@ -703,7 +723,9 @@ fn download_and_install(
         prune_thumb_cache(base, 0);
         let usage_after = measure_storage(base);
         if usage_after.available_bytes() < (TARGET_MAX_BYTES as u64 + 64 * 1024) {
-            return Err("Limite de 10 MB atingido. Exclua um wallpaper salvo para liberar espaço.".into());
+            return Err(
+                "Limite de 10 MB atingido. Exclua um wallpaper salvo para liberar espaço.".into(),
+            );
         }
     }
 

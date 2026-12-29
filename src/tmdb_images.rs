@@ -232,7 +232,29 @@ fn cache_path(directory: &Path, key: &str) -> Option<PathBuf> {
         }
         let mut hash = DefaultHasher::new();
         key.hash(&mut hash);
-        return Some(directory.join(format!("hero-{}.poster", hash.finish() % 5)));
+        // Probe all eight bounded slots. Colliding banners must not evict each other on every turn.
+        let start = hash.finish() % 8;
+        let mut vacant = None;
+        let mut oldest = None;
+        for n in 0..8 {
+            let path = directory.join(format!("hero-{}.poster", (start + n) % 8));
+            let Ok(mut file) = std::fs::File::open(&path) else {
+                vacant.get_or_insert(path);
+                continue;
+            };
+            let mut header = vec![0; key.len() + 1];
+            if file.read_exact(&mut header).is_ok()
+                && header.last() == Some(&b'\n')
+                && &header[..key.len()] == key.as_bytes()
+            {
+                return Some(path);
+            }
+            let stamp = file.metadata().and_then(|m| m.modified()).ok();
+            if oldest.as_ref().is_none_or(|(time, _)| stamp < *time) {
+                oldest = Some((stamp, path));
+            }
+        }
+        return vacant.or_else(|| oldest.map(|(_, p)| p));
     }
     let path = key.strip_prefix(PREFIX)?.strip_prefix(SIZE)?;
     let name = path.strip_prefix('/')?;
@@ -386,6 +408,25 @@ mod tests {
         assert!(decode_for("poster", data.get_ref()).is_none());
         assert!(hero_key("/../invalid.jpg", false).is_none());
     }
+    #[test]
+    fn hero_cache_keeps_eight_distinct_banners_and_bounds_storage() {
+        let dir = std::env::temp_dir().join(format!("luma-hero-{}", std::process::id()));
+        let mut keys = Vec::new();
+        for n in 0..9 {
+            let key = hero_key(&format!("/banner-{n}.jpg"), false).unwrap();
+            let path = cache_path(&dir, &key).unwrap();
+            store_cached(&path, &key, b"fixture");
+            keys.push((key, path));
+            if n == 7 {
+                for (k, p) in &keys {
+                    assert_eq!(cache_path(&dir, k).as_ref(), Some(p));
+                }
+            }
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 8);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn disk_cache_requires_the_same_poster_key() {
         let directory =
