@@ -1,0 +1,168 @@
+brazil/a-and-e-br aande ae
+brazil/agro-mais-br agromais
+brazil/arte1-br arte1
+brazil/axn-br axn
+brazil/band-br band tvband
+brazil/band-internacional-br bandinternacional
+brazil/band-news-br bandnews bandnewstv
+brazil/band-sports-br bandsports
+brazil/bis-br bis canalbis
+brazil/box-kids-tv-br boxkidstv
+brazil/canal-brasil-br canalbrasil
+brazil/canal-empreender-br canalempreender
+brazil/canal-gov-br canalgov
+brazil/canal-off-br canaloff off
+brazil/canal-rural-br canalrural
+brazil/cancao-nova-tv-br cancaonova tvcancaonova cancaonovatv
+brazil/cartoon-network-br cartoonnetwork
+brazil/cartoonito-br cartoonito
+brazil/cine-canal-br cinecanal
+brazil/cinemax-br cinemax
+brazil/cnn-brasil-br cnnbrasil
+brazil/cnn-brasil-money-br cnnbrasilmoney
+brazil/difusora-br difusora
+brazil/discovery-kids-br discoverykids
+brazil/discovery-turbo-br discoveryturbo
+brazil/dreamworks-channel-br dreamworks dreamworkschannel
+brazil/dumdum-br dumdum
+brazil/espn-4-br espn4
+brazil/espn-5-br espn5
+brazil/espn-extra-br espnextra
+brazil/fish-tv-br fishtv
+brazil/fox-sports-2-br foxsports2
+brazil/futura-br futura canalfutura
+brazil/ge-tv-br getv
+brazil/globo-br globo tvglobo redeglobo
+brazil/globo-news-br globonews
+brazil/globoplay-novelas-br globoplaynovelas viva canalviva
+brazil/gloob-br gloob
+brazil/gloobinho-br gloobinho
+brazil/gnt-br gnt
+brazil/hbo-2-br hbo2
+brazil/hbo-br hbo
+brazil/hbo-family-br hbofamily
+brazil/hbo-mundi-br hbomundi
+brazil/hbo-plus-br hboplus
+brazil/hbo-pop-br hbopop
+brazil/hbo-signature-br hbosignature
+brazil/hbo-xtreme-br hboxtreme
+brazil/ideal-tv-br idealtv
+brazil/jovem-pan-news-br jovempannews jovempan
+brazil/jovem-pan-tv-br jovempantv
+brazil/megapix-br megapix
+brazil/modo-viagem-br modoviagem
+brazil/multishow-br multishow
+brazil/novo-tempo-br novotempo
+brazil/paramount-network-br paramountnetwork paramount paramountchannel
+brazil/play-tv-br playtv
+brazil/polishop-br polishop
+brazil/premiere-br premiere premierefc premiereclubes
+brazil/prime-box-brazil-br primeboxbrazil
+brazil/rbi-br rbi
+brazil/rbtv-br rbtv
+brazil/record-br record tvrecord recordtv
+brazil/record-news-br recordnews
+brazil/rede-21-br rede21
+brazil/rede-cnt-br redecnt
+brazil/rede-gospel-br redegospel
+brazil/rede-inter-tv-br redeintertv
+brazil/rede-tv-br redetv
+brazil/rede-vida-br redevida
+brazil/ric-record-br ricrecord
+brazil/rit-br rit
+brazil/sabor-and-arte-br saborandarte saborearte saborarte
+brazil/sbt-br sbt tvsbt
+brazil/sbt-news-br sbtnews
+brazil/shoptime-br shoptime
+brazil/sony-channel-br sonychannel sony canalsony
+brazil/sony-movies-br sonymovies
+brazil/space-br space
+brazil/sportv-br sportv sportv1
+brazil/sportv2-br sportv2
+brazil/sportv3-br sportv3
+brazil/star-channel-br starchannel
+brazil/studio-universal-br studiouniversal
+brazil/tcm-br tcm
+brazil/tele-cine-action-br telecineaction
+brazil/tele-cine-cult-br telecinecult
+brazil/tele-cine-fun-br telecinefun
+brazil/tele-cine-pipoca-br telecinepipoca
+brazil/tele-cine-premium-br telecinepremium
+brazil/tele-cine-touch-br telecinetouch
+brazil/terraviva-br terraviva
+brazil/times-brasil-cnbc-br timesbrasilcnbc
+brazil/tnt-br tnt
+brazil/tnt-series-br tntseries
+brazil/tooncast-br tooncast
+brazil/trace-brasil-br tracebrasil
+brazil/tv-aparecida-br tvaparecida aparecida
+brazil/tv-bahia-br tvbahia
+brazil/tv-brasil-br tvbrasil
+brazil/tv-camara-br tvcamara
+brazil/tv-cultura-br tvcultura cultura
+brazil/tv-escola-br tvescola
+brazil/tv-gazeta-br tvgazeta gazeta
+brazil/tv-meio-br tvmeio
+brazil/tv-pai-eterno-br tvpaieterno paieterno
+brazil/tv-ra-tim-bum-br tvratimbum ratimbum
+brazil/tv-senado-br tvsenado
+brazil/tv-sim-br tvsim
+brazil/universal-tv-br universaltv universal universalchannel
+brazil/usa-br usa usanetwork
+brazil/warner-channel-br warnerchannel warner warnertv
+brazil/woohoo-br woohoo
+brazil/x-sports-br xsports
+brazil/zoomoo-br zoomoo
+international/animal-planet-int animalplanet
+international/bbc-world-news-int bbcworldnews
+international/cnn-international-int cnninternational
+international/dazn-int dazn
+international/dw-int dw deutschewelle
+international/espn-int espn espnbrasil
+international/investigation-discovery-int investigationdiscovery discoveryid idinvestigationdiscovery investigacaodiscovery id
+international/tlc-int tlc discoverytlc
+international/tv5-monde-int tv5monde tv5
+united-kingdom/bbc-news-uk bbcnews
+united-kingdom/discovery-science-uk discoveryscience
+united-kingdom/mtv-00s-uk mtv00s
+united-kingdom/mtv-uk mtv
+united-kingdom/nick-jr-uk nickjr nickelodeonjr
+united-states/amc-us amc
+united-states/baby-tv-us babytv
+united-states/bloomberg-television-us bloomberg bloombergtelevision bloombergtv
+united-states/boomerang-us boomerang
+united-states/cnn-us cnn
+united-states/comedy-central-us comedycentral
+united-states/discovery-channel-us discoverychannel discovery
+united-states/e-entertainment-us eentertainment e eentertainmenttelevision
+united-states/food-network-us foodnetwork
+united-states/fox-news-us foxnews
+united-states/hgtv-us hgtv
+united-states/lifetime-us lifetime
+united-states/nba-tv-us nbatv
+united-states/syfy-us syfy
+world-latin-america/adrenalina-sports-network-lam adrenalinasportsnetwork
+world-latin-america/discovery-home-and-health-lam discoveryhomeandhealth discoveryhomehealth homeandhealth homehealth discoveryhh hh
+world-latin-america/discovery-theater-hd-lam discoverytheater
+world-latin-america/disney-channel-lam disneychannel disney
+world-latin-america/disney-jr-lam disneyjr disneyjunior
+world-latin-america/disney-xd-lam disneyxd
+world-latin-america/espn-2-lam espn2
+world-latin-america/espn-3-lam espn3
+world-latin-america/espn-6-lam espn6
+world-latin-america/film-and-arts-lam filmandarts filmarts
+world-latin-america/fox-sports-lam foxsports
+world-latin-america/fx-lam fx
+world-latin-america/golf-channel-on-nbc-lam golfchannel
+world-latin-america/history-channel-2-lam history2 historychannel2 h2
+world-latin-america/history-channel-lam historychannel history thehistorychannel
+world-latin-america/nat-geo-kids-lam natgeokids
+world-latin-america/national-geographic-lam nationalgeographic natgeo
+world-latin-america/national-geographic-wild-lam natgeowild nationalgeographicwild
+world-latin-america/nickelodeon-lam nickelodeon nick
+world-latin-america/tnt-novelas-lam tntnovelas
+world-latin-america/universal-cinema-lam universalcinema
+world-latin-america/universal-comedy-lam universalcomedy
+world-latin-america/universal-crime-lam universalcrime
+world-latin-america/universal-premiere-lam universalpremiere
+world-latin-america/universal-reality-lam universalreality

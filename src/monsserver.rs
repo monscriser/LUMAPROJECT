@@ -11,7 +11,7 @@ use crate::state::TmdbCardMediaType;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -135,7 +135,7 @@ impl Default for SyncPersisted {
 fn default_tv_name() -> String {
     #[cfg(all(feature = "webos", target_os = "linux"))]
     {
-        if Path::new("/usr/palm/applications/com.webos.app.home/appinfo.json").exists() {
+        if std::path::Path::new("/usr/palm/applications/com.webos.app.home/appinfo.json").exists() {
             return "MonsLuma webOS TV".to_string();
         }
     }
@@ -200,14 +200,7 @@ pub enum SyncReply {
         server_revision: u64,
     },
     PairingCode(String),
-    Paired {
-        household_id: String,
-        device_id: String,
-        device_token: String,
-        pairing_code: Option<String>,
-    },
     Devices(Vec<LinkedDevice>),
-    Revoked(String),
     Diagnostics(String),
     Error(String),
 }
@@ -656,27 +649,8 @@ impl MonsServerClient {
                     self.last_pairing_code = Some(code.clone());
                     toast = Some(format!("Código de pareamento: {code} (válido 10 min)"));
                 }
-                SyncReply::Paired {
-                    household_id,
-                    device_id,
-                    device_token,
-                    pairing_code,
-                } => {
-                    self.persisted.household_id = household_id;
-                    self.persisted.device_id = device_id;
-                    self.persisted.device_token = device_token;
-                    self.persisted.last_error.clear();
-                    self.last_pairing_code = pairing_code;
-                    self.save();
-                    toast = Some("Dispositivo pareado ao MonsServer!".to_string());
-                    self.trigger_sync(true);
-                }
                 SyncReply::Devices(devs) => {
                     self.linked_devices = devs;
-                }
-                SyncReply::Revoked(id) => {
-                    self.linked_devices.retain(|d| d.id != id);
-                    toast = Some("Dispositivo revogado.".to_string());
                 }
                 SyncReply::Diagnostics(report) => {
                     self.last_diagnostics = Some(report.clone());

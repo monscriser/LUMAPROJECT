@@ -55,9 +55,6 @@ pub const DRAWER_NAME_HEIGHT: f32 = 28.;
 pub const INVENTORY_RETRIES: u32 = 5;
 pub const INVENTORY_RETRY_DELAY: Duration = Duration::from_secs(2);
 pub const HOME_STRIP_LEFT: f32 = 96.;
-#[cfg(test)]
-pub const HOME_STRIP_RIGHT: f32 =
-    HOME_STRIP_LEFT + (HOME_DOCK_SLOTS - 1) as f32 * HOME_TILE_PITCH + HOME_TILE_WIDTH;
 pub const HOME_TILE_WIDTH: f32 = 218.;
 pub const HOME_TILE_PITCH: f32 = 242.;
 pub const HOME_DOCK_SLOTS: usize = 6;
@@ -136,7 +133,6 @@ pub enum Target {
     HomeApps,
     HomeRecents,
     HomeFavorites,
-    InputsMenu,
     SettingsMenu,
     LumaSettings,
     TvSettings,
@@ -151,8 +147,6 @@ pub enum Target {
     App(String),
     DockApp(String),
     Input(String),
-    Filter(usize),
-    Search,
     UniversalSearch,
     IptvSearchClose,
     IptvProfile,
@@ -185,6 +179,7 @@ pub enum Target {
     HistoryPlay,
     /// The play button on the movie detail banner.
     TmdbMoviePlay,
+    DetailClose,
     Sidebar(usize),
     Setting(usize),
     Widget(usize),
@@ -291,7 +286,6 @@ pub enum Overlay {
     UpdateConfirmation {
         version: String,
     },
-    Inputs,
     Settings,
     Options {
         id: String,
@@ -363,7 +357,6 @@ pub enum TextField {
     GreetingName,
     Market(HomeWidget),
     TmdbApiKey(HomeWidget),
-    Apps,
     Location,
     InputName,
     IptvSearch,
@@ -437,6 +430,8 @@ pub struct IptvSearchState {
     pub results: Vec<crate::iptv_search::IptvSearchItem>,
     /// A submitted query focuses its first result unless the user has moved away.
     pub focus_first: bool,
+    live_due: Option<Instant>,
+    last_key: usize,
     /// The overlay lists the blue-button recents instead of search results.
     pub recents: bool,
     generation: u64,
@@ -686,6 +681,9 @@ pub struct State {
     pub tmdb_movie_card: Option<TmdbCard>,
     /// Loading state for detail view seasons/episodes.
     pub tmdb_detail_loading: bool,
+    detail_request: Option<u64>,
+    episode_due: Option<Instant>,
+    enter_episodes: bool,
     /// Index of the season whose episodes the detail view lists.
     pub tmdb_detail_season: Option<usize>,
     /// A favourite opened from the favourites overlay: the overlay's restore target and the favourite's
@@ -740,8 +738,6 @@ pub struct State {
     pub focus: Target,
     pub inventory: Inventory,
     pub preferences: Preferences,
-    pub query: String,
-    pub filter: usize,
     pub section: usize,
     pub subpage: Option<Subpage>,
     pub scroll: f32,
@@ -844,6 +840,9 @@ impl State {
             favorites_need_save: false,
             tmdb_movie_card: None,
             tmdb_detail_loading: false,
+            detail_request: None,
+            episode_due: None,
+            enter_episodes: false,
             tmdb_detail_season: None,
             library_filter: 0,
             library_index: 0,
@@ -888,8 +887,6 @@ impl State {
             online_wp_downloading: None,
             online_wp_error: None,
             tmdb_applied_config,
-            query: String::new(),
-            filter: 0,
             section: 0,
             subpage: None,
             scroll: 0.,
@@ -930,7 +927,7 @@ impl State {
             extra_weather: (0..HOME_GRID_CELLS)
                 .map(|_| weather::Weather::default())
                 .collect(),
-            keyboard_field: TextField::Apps,
+            keyboard_field: TextField::InputName,
             input_name: String::new(),
             recents: crate::recents::Recents::default(),
             tv_input: TvInput::Unknown,
@@ -1063,6 +1060,7 @@ impl State {
 
     /// Leaves the movie banner or the series detail for the Home card that opened it.
     fn leave_tmdb_detail(&mut self) -> Vec<Effect> {
+        self.cancel_detail_load();
         let card = self.tmdb_detail_card.take();
         self.tmdb_detail_season = None;
         // A favourite came from the favourites overlay: Back returns there, on the same card.
@@ -1380,7 +1378,8 @@ impl State {
                 self.iptv_search
                     .results
                     .iter()
-                    .take(8)
+                    .skip(self.search_window())
+                    .take(5)
                     .filter_map(|i| i.image.as_deref().and_then(Self::search_cover)),
             );
         }
@@ -1733,6 +1732,7 @@ impl State {
                 self.focus,
                 Target::TmdbCard(..)
                     | Target::TmdbMoviePlay
+                    | Target::DetailClose
                     | Target::TmdbDetail { .. }
                     | Target::TmdbSeason(_)
                     | Target::TmdbEpisode(_)
@@ -1762,6 +1762,7 @@ impl State {
         let config = tmdb_config(&self.preferences);
         let mut changed = false;
         if config != self.tmdb_applied_config {
+            self.cancel_detail_load();
             self.tmdb_applied_config = config.clone();
             self.tmdb_sections = std::array::from_fn(|_| TmdbSectionState::Idle);
             changed = true;
@@ -1778,6 +1779,13 @@ impl State {
                 && reply.section == crate::tmdb::TmdbSection::TrendingMovies
                 && reply.page == 0
             {
+                let detail = self.detail_request == Some(reply.request_id);
+                if !detail && !matches!(&reply.result, Ok(crate::tmdb::TmdbItems::TvKind(..))) {
+                    continue;
+                }
+                if detail {
+                    self.detail_request = None;
+                }
                 match reply.result {
                     Ok(crate::tmdb::TmdbItems::Seasons(seasons)) => {
                         // Season 0 holds specials. Dropping it here keeps every season index stable.
@@ -1785,6 +1793,8 @@ impl State {
                             .into_iter()
                             .filter(|season| season.season_number != 0)
                             .collect();
+                        self.tmdb_detail_seasons.sort_by_key(|s| s.season_number);
+                        self.tmdb_detail_seasons.dedup_by_key(|s| s.season_number);
                         if matches!(self.focus, Target::TmdbDetail { .. })
                             && !self.tmdb_detail_seasons.is_empty()
                         {
@@ -1794,7 +1804,14 @@ impl State {
                     }
                     Ok(crate::tmdb::TmdbItems::Episodes(episodes)) => {
                         self.tmdb_detail_episodes = episodes;
+                        self.tmdb_detail_episodes.sort_by_key(|e| e.episode_number);
                         self.tmdb_detail_loading = false;
+                        if std::mem::take(&mut self.enter_episodes)
+                            && !self.tmdb_detail_episodes.is_empty()
+                            && matches!(self.focus, Target::TmdbSeason(_))
+                        {
+                            self.focus = Target::TmdbEpisode(0);
+                        }
                     }
                     Ok(crate::tmdb::TmdbItems::TvKind(tv_id, kind)) => {
                         let target_media = match kind {
@@ -1867,6 +1884,16 @@ impl State {
             changed |= self.reclassify_series_favorites();
         }
 
+        if visible && let Target::TmdbSeason(i) = self.focus {
+            if self.tmdb_detail_season != Some(i) {
+                self.preview_season(i);
+                changed = true;
+            }
+            if self.episode_due.is_some_and(|t| Instant::now() >= t) {
+                self.load_selected_season();
+                changed = true;
+            }
+        }
         // Retry TMDB errors after 30 seconds
         let now = Instant::now();
         for status in &mut self.tmdb_sections {
@@ -1968,15 +1995,58 @@ impl State {
         self.tmdb_cards(section).into_iter().nth(slot)
     }
 
+    fn cancel_detail_load(&mut self) {
+        self.detail_request = None;
+        self.enter_episodes = false;
+        self.episode_due = None;
+        self.tmdb_detail_loading = false;
+    }
+    fn preview_season(&mut self, i: usize) {
+        if self.tmdb_detail_seasons.get(i).is_none() || self.tmdb_detail_season == Some(i) {
+            return;
+        }
+        self.cancel_detail_load();
+        self.tmdb_detail_season = Some(i);
+        self.tmdb_detail_episodes.clear();
+        self.tmdb_detail_loading = true;
+        self.episode_due = Some(Instant::now() + Duration::from_millis(150));
+    }
+    fn load_selected_season(&mut self) {
+        self.episode_due = None;
+        if let Some(season) = self
+            .tmdb_detail_season
+            .and_then(|i| self.tmdb_detail_seasons.get(i))
+        {
+            self.fetch_tmdb_episodes(season.season_number);
+        }
+    }
+    fn enter_season(&mut self, i: usize) {
+        self.preview_season(i);
+        if !self.tmdb_detail_episodes.is_empty() {
+            self.focus = Target::TmdbEpisode(0);
+        } else {
+            self.enter_episodes = true;
+            if self.episode_due.is_some() || !self.tmdb_detail_loading {
+                self.load_selected_season();
+            }
+        }
+        self.dirty = true;
+    }
+
     /// Request seasons for a TV show/anime in the detail view.
     pub fn fetch_tmdb_seasons(&mut self, tv_id: u32) {
+        self.cancel_detail_load();
         self.tmdb_detail_seasons.clear();
         self.tmdb_detail_episodes.clear();
         self.tmdb_detail_season = None;
         self.tmdb_detail_loading = true;
         self.iptv_search.store_wanted = true;
         let request_id = 1000 + self.tmdb_next_request_id();
-        if let Err(e) = self.tmdb_service.request_seasons(request_id, tv_id) {
+        self.detail_request = Some(request_id);
+        if let Err(e) =
+            self.tmdb_service
+                .request_seasons(request_id, tv_id, tmdb_config(&self.preferences))
+        {
             eprintln!("Failed to request TMDB seasons: {e}");
             self.tmdb_detail_loading = false;
         }
@@ -1989,10 +2059,13 @@ impl State {
         self.iptv_search.store_wanted = true;
         if let Some(card) = self.detail_card() {
             let request_id = 1000 + self.tmdb_next_request_id();
-            if let Err(e) =
-                self.tmdb_service
-                    .request_episodes(request_id, card.tmdb_id, season_number)
-            {
+            self.detail_request = Some(request_id);
+            if let Err(e) = self.tmdb_service.request_episodes(
+                request_id,
+                card.tmdb_id,
+                season_number,
+                tmdb_config(&self.preferences),
+            ) {
                 eprintln!("Failed to request TMDB episodes: {e}");
                 self.tmdb_detail_loading = false;
             }
@@ -2001,8 +2074,52 @@ impl State {
         }
     }
 
+    // Keep typing local. Only the last query in a short burst reaches the catalog worker.
+    fn poll_live_query(&mut self) {
+        if !self.iptv_search.open || self.iptv_search.recents {
+            return;
+        }
+        let query = self.input_name.trim();
+        if self.text_input_active()
+            && self.keyboard_field == TextField::IptvSearch
+            && self.iptv_search.query != query
+        {
+            let search = &mut self.iptv_search;
+            search.query = query.to_owned();
+            search.generation = search.generation.wrapping_add(1);
+            search.results.clear();
+            search.error = None;
+            search.focus_first = false;
+            search.loading = !query.is_empty();
+            search.live_due = search
+                .loading
+                .then(|| Instant::now() + Duration::from_millis(85));
+            if matches!(self.focus, Target::IptvResult(_)) {
+                self.focus = Target::Key(search.last_key);
+            }
+            self.dirty = true;
+        }
+        if self
+            .iptv_search
+            .live_due
+            .is_some_and(|at| Instant::now() >= at)
+        {
+            self.search_iptv_catalog(self.iptv_search.query.clone());
+            self.dirty = true;
+        }
+    }
+
+    pub fn search_window(&self) -> usize {
+        if let Target::IptvResult(i) = self.focus {
+            i / 5 * 5
+        } else {
+            0
+        }
+    }
+
     /// Apply Xtream catalog replies on the SDL thread; network and catalog indexing stay on worker.
     pub fn iptv_search_tick(&mut self) -> bool {
+        self.poll_live_query();
         let config = iptv_search_config(&self.preferences);
         let mut changed = self.novidades_tick(&config);
         changed |= self.sync_tmdb_catalog(&config);
@@ -2162,6 +2279,7 @@ impl State {
         if let Some(Overlay::TmdbFavorites { .. }) = self.overlay {
             self.back();
         }
+        self.iptv_search.live_due = None;
         self.history_index = 0;
         self.iptv_search.open = true;
         self.iptv_search.recents = true;
@@ -2326,6 +2444,7 @@ impl State {
     }
 
     pub fn search_iptv_catalog(&mut self, query: String) {
+        self.iptv_search.live_due = None;
         self.iptv_search.open = true;
         self.iptv_search.recents = false;
         self.iptv_search.query = query.trim().to_owned();
@@ -2333,7 +2452,7 @@ impl State {
         self.iptv_search.error = None;
         self.iptv_search.generation = self.iptv_search.generation.wrapping_add(1);
         let id = self.iptv_search.generation;
-        if self.iptv_search.query.chars().count() < 2 {
+        if self.iptv_search.query.is_empty() {
             self.iptv_search.loading = false;
             return;
         }
@@ -2344,12 +2463,18 @@ impl State {
             return;
         }
         self.iptv_search.loading = true;
-        if let Err(error) =
-            self.iptv_search_service
-                .request(id, self.iptv_search.query.clone(), config)
+        match self
+            .iptv_search_service
+            .try_search(id, self.iptv_search.query.clone(), config)
         {
-            self.iptv_search.loading = false;
-            self.iptv_search.error = Some(error);
+            Ok(true) => {}
+            Ok(false) => {
+                self.iptv_search.live_due = Some(Instant::now() + Duration::from_millis(100))
+            }
+            Err(error) => {
+                self.iptv_search.loading = false;
+                self.iptv_search.error = Some(error);
+            }
         }
     }
 
@@ -2624,11 +2749,7 @@ impl State {
         self.media = media;
         self.open(0);
         self.cinema_browse = matches!(self.preferences.home_theme.as_str(), "horizonte" | "brasa");
-        self.focus = if self.page == Page::Settings {
-            Target::Sidebar(self.section)
-        } else {
-            Target::Nav(self.page_index())
-        };
+        self.focus = Target::Nav(media.index());
     }
 
     pub fn screen_off_response(
@@ -2687,8 +2808,6 @@ impl State {
         if self.page == Page::Home {
             self.home_scroll = 0.;
         }
-        self.query.clear();
-        self.filter = 0;
         self.overlay = None;
         self.moving = None;
         self.subpage = None;
@@ -3161,16 +3280,6 @@ impl State {
         {
             self.focus = self.first_input_target();
         }
-        if matches!(self.overlay, Some(Overlay::Inputs))
-            && self.focus == Target::InputsMenu
-            && let Some(input) = self
-                .inventory
-                .inputs
-                .iter()
-                .find(|input| self.preferences.input_visible(input))
-        {
-            self.focus = Target::Input(input.id.clone());
-        }
     }
 
     /// Home: the top row of TMDB rail cards below the focused header control, nearest to it.
@@ -3274,12 +3383,9 @@ impl State {
             if matches!(
                 self.focus,
                 Target::Nav(_)
-                    | Target::InputsMenu
                     | Target::Input(_)
                     | Target::SettingsMenu
                     | Target::LumaSettings
-                    | Target::Filter(_)
-                    | Target::Search
                     | Target::Sidebar(_)
             ) {
                 self.scroll = 0.;
@@ -3342,14 +3448,6 @@ impl State {
         }
         self.focus = target;
         self.dirty = true;
-    }
-
-    pub fn hidden_count(&self) -> usize {
-        self.inventory
-            .apps
-            .iter()
-            .filter(|app| self.preferences.hidden.contains(&app.id))
-            .count()
     }
 
     pub fn background_count(&self) -> usize {
@@ -3634,6 +3732,10 @@ impl State {
         let seasons = self.tmdb_detail_seasons.len();
         let episodes = self.tmdb_detail_episodes.len();
         let next = match (self.focus.clone(), direction) {
+            (Target::DetailClose, Direction::Down | Direction::Left) if seasons > 0 => {
+                Target::TmdbSeason(self.tmdb_detail_season.unwrap_or(0))
+            }
+            (Target::DetailClose, _) => return true,
             (Target::TmdbDetail { .. }, _) if seasons > 0 => Target::TmdbSeason(0),
             (Target::TmdbSeason(index), Direction::Down) if index + 1 < seasons => {
                 Target::TmdbSeason(index + 1)
@@ -3641,7 +3743,10 @@ impl State {
             (Target::TmdbSeason(index), Direction::Up) if index > 0 => {
                 Target::TmdbSeason(index - 1)
             }
-            (Target::TmdbSeason(_), Direction::Right) if episodes > 0 => Target::TmdbEpisode(0),
+            (Target::TmdbSeason(i), Direction::Right) => {
+                self.enter_season(i);
+                return true;
+            }
             (Target::TmdbEpisode(index), Direction::Down) if index + 1 < episodes => {
                 Target::TmdbEpisode(index + 1)
             }
@@ -3658,6 +3763,9 @@ impl State {
             }
             _ => return false,
         };
+        if let Target::TmdbSeason(i) = next {
+            self.preview_season(i);
+        }
         self.focus(next, controls);
         true
     }
@@ -3677,7 +3785,23 @@ impl State {
             if matches!(self.overlay, Some(Overlay::Keyboard))
                 && self.keyboard_field == TextField::IptvSearch
             {
+                let count = self.iptv_search.results.len();
                 self.focus = match (&self.focus, direction) {
+                    (Key(i), Left) if i % 10 == 0 && count > 0 => {
+                        self.iptv_search.last_key = *i;
+                        IptvResult(0)
+                    }
+                    (Key(i), Right) if i % 10 == 9 && count > 0 => {
+                        self.iptv_search.last_key = *i;
+                        IptvResult(0)
+                    }
+                    (Key(i), Down) if *i >= 30 && count > 0 => {
+                        self.iptv_search.last_key = *i;
+                        IptvResult(0)
+                    }
+                    (IptvResult(_), Left) | (IptvResult(0), Up) => Key(self.iptv_search.last_key),
+                    (IptvResult(i), Up) => IptvResult(i - 1),
+                    (IptvResult(i), Down) if i + 1 < count => IptvResult(i + 1),
                     (Key(i), Left) if i % 10 > 0 => Key(i - 1),
                     (Key(i), Right) if i % 10 < 9 => Key(i + 1),
                     (Key(i), Up) if *i >= 10 => Key(i - 10),
@@ -3690,7 +3814,7 @@ impl State {
                 return vec![];
             }
             if self.overlay.is_none() {
-                let count = self.iptv_search.results.len().min(8);
+                let count = self.iptv_search.results.len();
                 self.focus = match (&self.focus, direction) {
                     (UniversalSearch, Right) => IptvProfile,
                     (IptvProfile, Left) => UniversalSearch,
@@ -3793,17 +3917,8 @@ impl State {
             self.widget_position_cell = next;
             return vec![];
         }
-        if matches!(self.overlay, Some(Overlay::Inputs | Overlay::Settings)) {
-            let targets: Vec<_> = if matches!(self.overlay, Some(Overlay::Inputs)) {
-                self.inventory
-                    .inputs
-                    .iter()
-                    .filter(|input| self.preferences.input_visible(input))
-                    .map(|input| Target::Input(input.id.clone()))
-                    .collect()
-            } else {
-                vec![Target::LumaSettings, Target::TvSettings]
-            };
+        if matches!(self.overlay, Some(Overlay::Settings)) {
+            let targets = [Target::LumaSettings, Target::TvSettings];
             if let Some(index) = targets.iter().position(|target| *target == self.focus) {
                 let next = match direction {
                     Direction::Up => index.saturating_sub(1),
@@ -4100,10 +4215,7 @@ impl State {
                     return vec![];
                 }
             }
-            if matches!(
-                self.focus,
-                Target::Input(_) | Target::InputsMenu | Target::SettingsMenu
-            ) {
+            if matches!(self.focus, Target::Input(_) | Target::SettingsMenu) {
                 let mut targets: Vec<_> = self
                     .inventory
                     .inputs
@@ -4648,38 +4760,6 @@ impl State {
                     }
                     _ => {}
                 }
-                return vec![];
-            }
-            if self.focus == Target::Search {
-                match direction {
-                    Direction::Left => {
-                        self.focus(Target::Filter(4), controls);
-                        return vec![];
-                    }
-                    Direction::Up => {
-                        let target = self
-                            .dock_apps()
-                            .last()
-                            .map_or(Target::SettingsMenu, |app| Target::DockApp(app.id.clone()));
-                        self.focus(target, controls);
-                        return vec![];
-                    }
-                    _ => {}
-                }
-            }
-            if let Target::Filter(index) = self.focus {
-                let target = match direction {
-                    Direction::Left if index > 1 => Target::Filter(index - 1),
-                    Direction::Left => Target::InputsMenu,
-                    Direction::Right if index < 4 => Target::Filter(index + 1),
-                    Direction::Right => Target::Search,
-                    Direction::Down => self.first_content(),
-                    Direction::Up => self
-                        .dock_apps()
-                        .first()
-                        .map_or(Target::InputsMenu, |app| Target::DockApp(app.id.clone())),
-                };
-                self.focus(target, controls);
                 return vec![];
             }
             if self.page == Page::Apps
@@ -5400,9 +5480,6 @@ impl State {
         self.preferences.favorites = Some(favorites);
         self.preferences.hidden.retain(|item| item != &id);
         self.inventory.apps.retain(|app| app.id != id);
-        if self.filter == 5 && self.hidden_count() == 0 {
-            self.filter = 0;
-        }
         if matches!(&self.overlay, Some(Overlay::Delete { id: current, .. } | Overlay::Options { id: current, .. }) if current == &id)
         {
             self.overlay = None;
@@ -5451,32 +5528,12 @@ impl State {
                 self.dirty = true;
                 return;
             }
-            if matches!(
-                self.keyboard_field,
-                TextField::InputName
-                    | TextField::GreetingName
-                    | TextField::Market(_)
-                    | TextField::TmdbApiKey(_)
-                    | TextField::IptvServer
-                    | TextField::IptvUsername
-                    | TextField::IptvPassword
-                    | TextField::IptvSearch
-            ) {
-                let length = self.input_name.chars().count();
-                self.input_name.extend(
-                    text.chars()
-                        .filter(|c| !c.is_control())
-                        .take(INPUT_NAME_LIMIT.saturating_sub(length)),
-                );
-                self.dirty = true;
-                return;
-            }
-            self.query.extend(
+            let length = self.input_name.chars().count();
+            self.input_name.extend(
                 text.chars()
                     .filter(|c| !c.is_control())
-                    .take(120usize.saturating_sub(self.query.chars().count())),
+                    .take(INPUT_NAME_LIMIT.saturating_sub(length)),
             );
-            self.scroll = 0.;
             self.dirty = true;
         }
     }
@@ -5487,20 +5544,8 @@ impl State {
                 let mut query = self.weather.query.clone();
                 query.pop();
                 self.weather.edit(query);
-            } else if matches!(
-                self.keyboard_field,
-                TextField::InputName
-                    | TextField::GreetingName
-                    | TextField::Market(_)
-                    | TextField::TmdbApiKey(_)
-                    | TextField::IptvServer
-                    | TextField::IptvUsername
-                    | TextField::IptvPassword
-                    | TextField::IptvSearch
-            ) {
-                self.input_name.pop();
             } else {
-                self.query.pop();
+                self.input_name.pop();
             }
             self.dirty = true;
         }
@@ -5536,7 +5581,14 @@ impl State {
             TextField::IptvSearch => {
                 let query = std::mem::take(&mut self.input_name);
                 self.iptv_search.focus_first = true;
-                self.search_iptv_catalog(query);
+                if query.trim() == self.iptv_search.query && !self.iptv_search.results.is_empty() {
+                    self.focus_search_reply();
+                } else if query.trim() != self.iptv_search.query
+                    || self.iptv_search.live_due.is_some()
+                    || !self.iptv_search.loading
+                {
+                    self.search_iptv_catalog(query);
+                }
                 return vec![];
             }
             TextField::IptvServer | TextField::IptvUsername | TextField::IptvPassword => {
@@ -5685,36 +5737,17 @@ impl State {
         query.replace_range(start..end, "");
         if self.keyboard_field == TextField::Location {
             self.weather.edit(query);
-        } else if matches!(
-            self.keyboard_field,
-            TextField::InputName
-                | TextField::GreetingName
-                | TextField::Market(_)
-                | TextField::TmdbApiKey(_)
-                | TextField::IptvServer
-                | TextField::IptvUsername
-                | TextField::IptvPassword
-        ) {
-            self.input_name = query;
         } else {
-            self.query = query;
-            self.scroll = 0.;
+            self.input_name = query;
         }
         self.dirty = true;
     }
 
     pub fn editing_text(&self) -> &str {
-        match self.keyboard_field {
-            TextField::Location => &self.weather.query,
-            TextField::InputName => &self.input_name,
-            TextField::GreetingName => &self.input_name,
-            TextField::Market(_) => &self.input_name,
-            TextField::TmdbApiKey(_) => &self.input_name,
-            TextField::IptvSearch
-            | TextField::IptvServer
-            | TextField::IptvUsername
-            | TextField::IptvPassword => &self.input_name,
-            TextField::Apps => &self.query,
+        if self.keyboard_field == TextField::Location {
+            &self.weather.query
+        } else {
+            &self.input_name
         }
     }
     pub fn open_keyboard(&mut self, field: TextField) {
@@ -5747,7 +5780,6 @@ impl State {
                 TextField::GreetingName => Target::GreetingName,
                 TextField::Market(kind) => Target::MarketSymbol(kind),
                 TextField::TmdbApiKey(widget) => Target::TmdbApiKey(widget),
-                TextField::Apps => Target::Search,
                 TextField::IptvSearch => Target::UniversalSearch,
                 TextField::IptvServer => Target::IptvServer,
                 TextField::IptvUsername => Target::IptvUsername,
@@ -5797,7 +5829,6 @@ impl State {
             TextField::GreetingName => Target::GreetingName,
             TextField::Market(kind) => Target::MarketSymbol(kind),
             TextField::TmdbApiKey(widget) => Target::TmdbApiKey(widget),
-            TextField::Apps => Target::Search,
             TextField::IptvSearch => Target::UniversalSearch,
             TextField::IptvServer => Target::IptvServer,
             TextField::IptvUsername => Target::IptvUsername,
@@ -5922,18 +5953,10 @@ impl State {
             Target::HomeApps => self.open_home_apps(),
             Target::HomeRecents => return self.request_iptv_recents(),
             Target::HomeFavorites => return self.open_favorites(),
-            Target::Nav(index) => match MediaTab::ALL.get(index) {
-                Some(media) => self.open_media(*media),
-                None => self.open(2),
-            },
-            Target::InputsMenu => {
-                self.overlay = Some(Overlay::Inputs);
-                self.focus = self
-                    .inventory
-                    .inputs
-                    .iter()
-                    .find(|input| self.preferences.input_visible(input))
-                    .map_or(Target::InputsMenu, |input| Target::Input(input.id.clone()));
+            Target::Nav(index) => {
+                if let Some(media) = MediaTab::ALL.get(index) {
+                    self.open_media(*media);
+                }
             }
             Target::SettingsMenu => {
                 self.overlay = Some(Overlay::Settings);
@@ -5974,9 +5997,6 @@ impl State {
                 return vec![Effect::ResumeApp(id)];
             }
             Target::App(id) | Target::DockApp(id) | Target::Input(id) if !self.launching => {
-                if matches!(self.overlay, Some(Overlay::Inputs)) {
-                    self.back();
-                }
                 return vec![Effect::Launch(id)];
             }
             Target::OpenApp if !self.launching => {
@@ -5991,18 +6011,13 @@ impl State {
                     return vec![Effect::Launch(id)];
                 }
             }
-            Target::Filter(index) => {
-                self.filter = if self.filter == index { 0 } else { index };
-                self.scroll = 0.;
-            }
-            Target::Search => {
-                self.open_keyboard(TextField::Apps);
-            }
             Target::UniversalSearch => {
                 self.iptv_search.open = true;
                 self.iptv_search.recents = false;
                 self.open_keyboard(TextField::IptvSearch);
                 self.input_name = self.iptv_search.query.clone();
+                self.iptv_search.focus_first = false;
+                self.iptv_search.last_key = 0;
             }
             Target::IptvSearchClose => {
                 self.iptv_search.open = false;
@@ -6070,6 +6085,10 @@ impl State {
                 self.focus = Target::UniversalSearch;
                 self.dirty = true;
             }
+            Target::DetailClose => {
+                self.tmdb_detail_item = None;
+                return self.leave_tmdb_detail();
+            }
             Target::LibraryClose => return self.back(),
             Target::LibraryFilter(n) => {
                 self.library_filter = n;
@@ -6111,17 +6130,14 @@ impl State {
                 if !self.tmdb_detail_seasons.is_empty() {
                     self.focus = Target::TmdbSeason(0);
                     self.dirty = true;
-                }
-            }
-            Target::TmdbSeason(season_idx) => {
-                // Select season - fetch episodes
-                if let Some(season) = self.tmdb_detail_seasons.get(season_idx).cloned() {
-                    self.tmdb_detail_season = Some(season_idx);
-                    self.fetch_tmdb_episodes(season.season_number);
-                    self.focus = Target::TmdbEpisode(0);
+                } else if !self.tmdb_detail_loading
+                    && let Some(card) = self.detail_card()
+                {
+                    self.fetch_tmdb_seasons(card.tmdb_id);
                     self.dirty = true;
                 }
             }
+            Target::TmdbSeason(season_idx) => self.enter_season(season_idx),
             Target::TmdbEpisode(episode_idx) => {
                 // Select episode - resolve its id in the IPTV account and open it in LG-IPTV
                 if let Some(episode) = self.tmdb_detail_episodes.get(episode_idx).cloned()
@@ -6147,6 +6163,11 @@ impl State {
                 let Some(item) = self.iptv_search.results.get(index).cloned() else {
                     return vec![];
                 };
+                if matches!(self.overlay, Some(Overlay::Keyboard)) {
+                    self.overlay = None;
+                    self.panel_started = None;
+                }
+                self.focus = Target::UniversalSearch;
                 if item.kind == crate::iptv_search::IptvKind::Movie {
                     self.remember_iptv(crate::iptv_search::IptvRecent {
                         title: item.title.clone(),
@@ -7174,9 +7195,6 @@ impl State {
                         );
                     }
                 }
-                if self.filter == 5 && self.hidden_count() == 0 {
-                    self.filter = 0;
-                }
                 self.focus = restore;
                 self.pointer = false;
                 if let Target::App(id) = &self.focus {
@@ -7233,7 +7251,6 @@ impl State {
                     | TextField::IptvServer
                     | TextField::IptvUsername
                     | TextField::IptvPassword => self.input_name.clear(),
-                    TextField::Apps => self.query.clear(),
                 },
                 "Done" => return self.finish_text_input(),
                 key => self.text(key),
@@ -7280,12 +7297,8 @@ impl State {
                 self.pressed = None;
                 return vec![];
             }
-            if matches!(overlay, Overlay::Inputs | Overlay::Settings) {
-                self.focus = if matches!(overlay, Overlay::Inputs) {
-                    Target::InputsMenu
-                } else {
-                    Target::SettingsMenu
-                };
+            if matches!(overlay, Overlay::Settings) {
+                self.focus = Target::SettingsMenu;
                 self.pressed = None;
                 return vec![];
             }
@@ -7353,6 +7366,7 @@ impl State {
                 return vec![];
             }
             Target::TmdbSeason(_) => {
+                self.cancel_detail_load();
                 self.tmdb_detail_season = None;
                 self.focus = self.tmdb_detail_card.map_or(
                     Target::TmdbDetail {
@@ -7364,7 +7378,7 @@ impl State {
                 self.pressed = None;
                 return vec![];
             }
-            Target::TmdbDetail { .. } => {
+            Target::TmdbDetail { .. } | Target::DetailClose => {
                 self.tmdb_detail_item = None;
                 return self.leave_tmdb_detail();
             }
@@ -7398,3 +7412,75 @@ impl State {
 
 include!("cinema_state.rs");
 include!("library_state.rs");
+
+#[cfg(test)]
+mod panel_request_tests {
+    use super::*;
+    use crate::tmdb::{TmdbItems, TmdbReply, TmdbSection, TmdbService};
+    #[test]
+    fn seasons_preview_only_accepts_current_episode_reply() {
+        let mut prefs = Preferences::default();
+        prefs.tmdb_api_key.clear();
+        prefs.tmdb_language = "es-ES".into();
+        let mut s = State::new(prefs);
+        let (service, replies, request) = TmdbService::test_queue();
+        s.tmdb_service = service;
+        s.preferences
+            .tmdb_favorites
+            .push(crate::model::TmdbFavorite {
+                media: TmdbCardMediaType::Anime,
+                tmdb_id: 42,
+                title: "Test".into(),
+                year: String::new(),
+                rating: 0.,
+                poster_path: None,
+                backdrop_path: None,
+                overview: String::new(),
+            });
+        s.focus = Target::HomeFavorites;
+        s.activate();
+        s.activate();
+        let (id, tv, season, config) = request();
+        assert_eq!((tv, season), (42, None));
+        assert_eq!(config.language, "es-ES");
+        let reply = |request_id, result| {
+            replies
+                .send(TmdbReply {
+                    request_id,
+                    section: TmdbSection::TrendingMovies,
+                    page: 0,
+                    config: config.clone(),
+                    result: Ok(result),
+                })
+                .unwrap()
+        };
+        let seasons=serde_json::from_value(serde_json::json!([{"season_number":2,"air_date":null},{"season_number":1,"overview":null}])).unwrap();
+        reply(id, TmdbItems::Seasons(seasons));
+        s.tmdb_tick(true);
+        assert_eq!(s.focus, Target::TmdbSeason(0));
+        assert_eq!(s.tmdb_detail_season, Some(0));
+        s.episode_due = Some(Instant::now());
+        s.tmdb_tick(true);
+        let (first, _, n, _) = request();
+        assert_eq!(n, Some(1));
+        s.direction(Direction::Down, &[]);
+        s.direction(Direction::Right, &[]);
+        let (second, _, n, _) = request();
+        assert_eq!(n, Some(2));
+        let episodes = |season| {
+            TmdbItems::Episodes(serde_json::from_value(serde_json::json!([{"season_number":season,"episode_number":1,"air_date":null,"name":null}])).unwrap())
+        };
+        reply(first, episodes(1));
+        s.tmdb_tick(true);
+        assert!(s.tmdb_detail_episodes.is_empty() && s.tmdb_detail_loading);
+        reply(second, episodes(2));
+        s.tmdb_tick(true);
+        assert_eq!(s.tmdb_detail_episodes[0].season_number, 2);
+        assert_eq!(s.focus, Target::TmdbEpisode(0));
+        s.back();
+        assert_eq!(s.focus, Target::TmdbSeason(1));
+        s.focus = Target::DetailClose;
+        s.activate();
+        assert_eq!(s.focus, Target::FavoriteCard(0, 0));
+    }
+}

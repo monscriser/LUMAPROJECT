@@ -309,7 +309,7 @@ fn home_focus_recovery_selects_the_first_favorite_and_ignores_stationary_pointer
     state.overlay = Some(Overlay::SystemKeyboard);
     assert!(!crate::home_on_focus(&state, true, false));
     state.overlay = None;
-    state.hover = Some(Target::InputsMenu);
+    state.hover = Some(Target::UniversalSearch);
     state.return_home();
     assert_eq!(state.focus, Target::App("youtube.leanback.v4".into()));
     assert!(state.hover.is_none());
@@ -328,7 +328,7 @@ fn restored_pointer_position_does_not_steal_home_focus_even_with_a_relative_delt
     let mut motion = crate::PointerMotion::default();
     let favorite = Target::App("netflix".into());
     for (x, y) in [(1800, 100), (1600, 120), (1700, 90)] {
-        state.pointer_focus(Target::InputsMenu);
+        state.pointer_focus(Target::UniversalSearch);
         let now = Instant::now();
         motion.reset_at(now);
         let resumed = now + Duration::from_millis(750);
@@ -340,7 +340,7 @@ fn restored_pointer_position_does_not_steal_home_focus_even_with_a_relative_delt
         assert_eq!(state.focus, favorite);
         // Real movement after the position baseline still enables pointer use.
         assert!(motion.accept_at(&state, (x + 1, y), (1, 0), resumed));
-        state.pointer_focus(Target::InputsMenu);
+        state.pointer_focus(Target::UniversalSearch);
         assert!(state.pointer);
         assert!(motion.accept_at(&state, (x + 2, y), (1, 0), resumed));
     }
@@ -369,8 +369,8 @@ fn home_return_suppresses_continuing_pointer_motion_until_the_grace_period_ends(
     assert!(motion.accept_at(&state, (2350, 100), (1, 0), resumed));
     // Explicit clicks bypass hover suppression and can still focus immediately.
     motion.reset_at(resumed);
-    state.pointer_focus(Target::InputsMenu);
-    assert_eq!(state.focus, Target::InputsMenu);
+    state.pointer_focus(Target::UniversalSearch);
+    assert_eq!(state.focus, Target::UniversalSearch);
     assert!(state.pointer);
     assert!(!motion.accept_at(&state, (1600, 100), (10, 2), resumed));
 }
@@ -391,8 +391,6 @@ fn home_relaunch_returns_from_apps_and_settings() {
     for page in [1, 2] {
         let mut state = ready();
         state.open(page);
-        state.query = "YouTube".into();
-        state.filter = 1;
         state.scroll = 400.;
         state.subpage = Some(crate::state::Subpage::Clock);
         state.pointer = true;
@@ -402,8 +400,6 @@ fn home_relaunch_returns_from_apps_and_settings() {
         assert!(state.return_home().is_empty());
         assert_eq!(state.page, Page::Home);
         assert_eq!(state.focus, Target::App("netflix".into()));
-        assert!(state.query.is_empty());
-        assert_eq!(state.filter, 0);
         assert_eq!(state.scroll, 0.);
         assert!(state.subpage.is_none());
         assert!(!state.pointer);
@@ -433,13 +429,11 @@ fn foreground_home_navigation_stays_at_root_and_a_second_delivery_is_harmless() 
     for page in [0, 1, 2] {
         let mut state = ready();
         state.open(page);
-        state.query = "YouTube".into();
         state.pressed = Some(Target::Nav(page));
         for _ in 0..2 {
             assert!(state.return_home().is_empty());
             assert_eq!(state.page, Page::Home);
             assert_eq!(state.drawer_visibility, 0.);
-            assert!(state.query.is_empty());
             assert!(state.pressed.is_none());
             assert!(state.overlay.is_none());
             assert_eq!(state.recents.visibility, 0.);
@@ -815,7 +809,6 @@ fn hiding_keeps_the_management_card_available_for_restoring() {
     state.activate();
     assert!(state.preferences.hidden.is_empty());
     assert_eq!(state.focus, Target::App("netflix".into()));
-    assert_eq!(state.filter, 0);
 }
 
 #[test]
@@ -1400,9 +1393,10 @@ fn app_name_settings_are_removed_and_legacy_preferences_are_ignored() {
 fn all_app_galleries_are_artwork_only_even_with_legacy_caption_preferences() {
     let mut state = ready();
     for (home, apps) in [(false, true), (true, false), (true, true), (false, false)] {
-        state.preferences =
-            serde_json::from_value(json!({"show_home_names": home, "show_app_names": apps, "reduced_motion": true}))
-                .unwrap();
+        state.preferences = serde_json::from_value(
+            json!({"show_home_names": home, "show_app_names": apps, "reduced_motion": true}),
+        )
+        .unwrap();
         for page in [0, 1, 2] {
             state.open(page);
             if page == 2 {
@@ -2216,7 +2210,7 @@ fn remote_header_focus_normalizes_scroll_but_hover_does_not() {
     let mut state = ready();
     state.open(1);
     state.scroll = 100.;
-    state.pointer_focus(Target::InputsMenu);
+    state.pointer_focus(Target::UniversalSearch);
     assert_eq!(state.scroll, 100.);
     state.focus(Target::SettingsMenu, &controls(&state));
     assert_eq!(state.scroll, 0.);
@@ -2268,7 +2262,6 @@ fn pinning_a_hidden_app_restores_it_and_leaves_hidden_when_empty() {
     state.focus = Target::Option(0);
     state.activate();
     assert!(state.preferences.hidden.is_empty());
-    assert_eq!(state.filter, 0);
     assert!(
         state
             .preferences
@@ -3565,10 +3558,12 @@ fn pinned_dock_stays_fixed_above_scrolling_cards_and_keeps_pointer_priority() {
         let before = controls(&state);
         state.scroll = 200.;
         let rendered = scene(&state);
-        for control in before
-            .iter()
-            .filter(|control| matches!(control.target, Target::InputsMenu | Target::SettingsMenu))
-        {
+        for control in before.iter().filter(|control| {
+            matches!(
+                control.target,
+                Target::UniversalSearch | Target::SettingsMenu
+            )
+        }) {
             let fixed = rendered
                 .controls
                 .iter()
@@ -3618,12 +3613,10 @@ fn app_drawer_has_no_categories_or_search() {
     state.open(1);
     state.drawer_visibility = 1.;
     let rendered = scene(&state);
-    assert!(
-        !rendered
-            .controls
-            .iter()
-            .any(|control| matches!(control.target, Target::Filter(_) | Target::Search))
-    );
+    assert!(!rendered.controls.iter().any(|control| matches!(
+        control.target,
+        Target::LibraryFilter(_) | Target::IptvResult(_)
+    )));
     assert!(
         rendered
             .controls
@@ -3633,13 +3626,13 @@ fn app_drawer_has_no_categories_or_search() {
 }
 
 #[test]
-fn drawer_ignores_stale_search_and_category_state() {
+fn drawer_ignores_iptv_search_and_favorite_filters() {
     let mut state = ready();
     state.open(1);
     state.drawer_visibility = 1.;
     let original: Vec<_> = state.apps().iter().map(|app| app.id.clone()).collect();
-    state.filter = 1;
-    state.query = "nonexistent app".into();
+    state.iptv_search.query = "nonexistent app".into();
+    state.library_filter = 1;
     assert_eq!(
         state
             .apps()
@@ -3648,6 +3641,30 @@ fn drawer_ignores_stale_search_and_category_state() {
             .collect::<Vec<_>>(),
         original
     );
+}
+#[test]
+fn obsolete_navigation_indexes_cannot_open_settings() {
+    let mut s = ready();
+    s.open(0);
+    s.focus = Target::Nav(crate::model::MediaTab::ALL.len());
+    s.activate();
+    assert_eq!(s.page, Page::Home);
+    s.focus = Target::SettingsMenu;
+    s.activate();
+    assert_eq!(s.focus, Target::LumaSettings);
+    s.activate();
+    assert_eq!(s.page, Page::Settings);
+}
+#[test]
+fn iptv_keyboard_edits_only_the_iptv_field() {
+    let mut s = ready();
+    s.focus = Target::UniversalSearch;
+    s.activate();
+    s.text("Série");
+    s.delete_surrounding_text(-2, 2);
+    assert_eq!(s.editing_text(), "Sér");
+    s.delete();
+    assert_eq!(s.editing_text(), "Sé");
 }
 
 #[test]
@@ -5177,4 +5194,60 @@ fn launcher_search_remote_across_themes() {
         assert_eq!(state.focus, Target::IptvResult(0));
         assert!(state.activate().iter().any(|e|matches!(e,Effect::LaunchWithParams{params,..} if params["action"]=="play_series" && params["series_id"]=="12")));
     }
+}
+
+#[test]
+fn live_search_keeps_keyboard_and_opens_visible_result() {
+    use crate::iptv_search::{IptvKind, IptvSearchItem};
+    let mut s = ready();
+    s.preferences.iptv_server_url.clear();
+    s.focus = Target::UniversalSearch;
+    s.activate();
+    s.text("A");
+    s.iptv_search_tick();
+    assert_eq!(s.iptv_search.query, "A");
+    assert!(s.text_input_active());
+    s.iptv_search.results = vec![IptvSearchItem {
+        id: "1".into(),
+        title: "A".into(),
+        image: None,
+        kind: IptvKind::Movie,
+        extension: None,
+    }];
+    s.text("B");
+    s.iptv_search_tick();
+    assert_eq!(s.iptv_search.query, "AB");
+    assert!(s.iptv_search.results.is_empty());
+    s.iptv_search.loading = false;
+    s.iptv_search.results = (0..12)
+        .map(|i| IptvSearchItem {
+            id: i.to_string(),
+            title: format!("AB {i}"),
+            image: Some(format!("/movie-{i}.jpg")),
+            kind: IptvKind::Movie,
+            extension: None,
+        })
+        .collect();
+    s.direction(Direction::Left, &controls(&s));
+    assert_eq!(s.focus, Target::IptvResult(0));
+    s.direction(Direction::Left, &controls(&s));
+    assert_eq!(s.focus, Target::Key(0));
+    s.direction(Direction::Left, &controls(&s));
+    for _ in 0..11 {
+        s.direction(Direction::Down, &controls(&s));
+    }
+    assert_eq!(s.focus, Target::IptvResult(11));
+    assert!(controls(&s).iter().any(|c| c.target == s.focus));
+    assert!(
+        s.tmdb_poster_keys(true)
+            .iter()
+            .any(|k| k.contains("movie-11"))
+    );
+    assert!(
+        s.activate()
+            .iter()
+            .any(|e| matches!(e,Effect::LaunchWithParams{params,..} if params["movie_id"]=="11"))
+    );
+    assert!(!s.iptv_search.open && !s.text_input_active());
+    assert_eq!(s.focus, Target::UniversalSearch);
 }

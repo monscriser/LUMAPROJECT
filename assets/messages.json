@@ -3761,24 +3761,6 @@
     "ca": "Ara mateix no es poden cercar ubicacions. Comprova la connexió i torna-ho a provar.",
     "hu": "A helykeresés nem érhető el. Ellenőrizd a kapcsolatot, majd próbáld újra."
   },
-  "findApp": {
-    "zh-tw": "搜尋應用程式",
-    "en": "Find an app",
-    "de": "App suchen",
-    "es": "Buscar una app",
-    "zh": "搜索应用",
-    "pt": "Buscar um app",
-    "it": "Trova un'app",
-    "ru": "Найти приложение",
-    "pl": "Znajdź aplikację",
-    "fr": "Rechercher une application",
-    "vi": "Tìm ứng dụng",
-    "nl": "Zoek een app",
-    "sv": "Hitta en app",
-    "cs": "Najít aplikaci",
-    "ca": "Cerca una app",
-    "hu": "Alkalmazás keresése"
-  },
   "clearCategory": {
     "zh-tw": "清除分類篩選",
     "en": "Clear category filter",

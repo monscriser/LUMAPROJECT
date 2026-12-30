@@ -491,14 +491,14 @@ fn iptv_search_view(out: &mut Scene, s: &State, a: &Assets) {
         lang.t("iptvSearching")
     } else if let Some(e) = &search.error {
         e.as_str()
-    } else if search.query.chars().count() > 1 && search.results.is_empty() {
+    } else if !search.query.is_empty() && search.results.is_empty() {
         lang.t("iptvNoResults")
     } else if search.results.is_empty() {
         library_label(
             s,
-            "Digite pelo menos duas letras para buscar no LGIPTV.",
-            "Escribe dos letras para buscar en LGIPTV.",
-            "Enter at least two letters to search LGIPTV.",
+            "Digite um título para buscar no LGIPTV.",
+            "Escribe un título para buscar en LGIPTV.",
+            "Enter a title to search LGIPTV.",
         )
     } else {
         library_label(s, "Resultados", "Resultados", "Results")
@@ -509,7 +509,6 @@ fn iptv_search_view(out: &mut Scene, s: &State, a: &Assets) {
     for (x, (j, item)) in search
         .results
         .iter()
-        .take(8)
         .enumerate()
         .skip(start)
         .take(5)
@@ -593,19 +592,19 @@ fn library_keyboard(out: &mut Scene, s: &State, a: &Assets) {
     );
     for (i, key) in KEYS.iter().enumerate() {
         let r = Rect::new(
-            290. + 135.5 * (i % 10) as f32,
-            379. + 105. * (i / 10) as f32,
-            120.,
-            84.,
+            290. + 78. * (i % 10) as f32,
+            370. + 109. * (i / 10) as f32,
+            69.,
+            91.,
         );
         let target = Target::Key(i);
+        let on = s.focus == target;
         if *key == "Done" {
-            let on = s.focus == target;
             out.shape(r, 20., if on { WHITE } else { c(0x306699, 1.) });
             out.icon(
                 a,
                 "search",
-                Rect::new(r.x + 42., r.y + 24., 36., 36.),
+                Rect::new(r.x + 17., r.y + 27., 36., 36.),
                 if on { c(0x101621, 1.) } else { WHITE },
             );
             out.control(target, r, false);
@@ -616,7 +615,104 @@ fn library_keyboard(out: &mut Scene, s: &State, a: &Assets) {
                 "Clear" => lang.t("clear"),
                 _ => key,
             };
-            panel_button(out, s, target, label, r, false);
+            let color = if on { c(0x101621, 1.) } else { WHITE };
+            out.shape(r, 16., if on { WHITE } else { c(0xffffff, 0.12) });
+            let style = a.fit_text(label, text(26., 600, 0.), r.w - 7.);
+            out.text(
+                label,
+                Rect::new(
+                    r.x,
+                    r.y + (r.h - style.size * 1.25) * 0.5,
+                    r.w,
+                    style.size * 1.35,
+                ),
+                style,
+                color,
+                true,
+            );
+            out.control(target, r, false);
         }
+    }
+
+    let search = &s.iptv_search;
+    let x = 1094.;
+    let title = if search.loading {
+        lang.t("iptvSearching")
+    } else if let Some(error) = &search.error {
+        error.as_str()
+    } else if search.query.is_empty() {
+        library_label(
+            s,
+            "Digite para ver os títulos",
+            "Escribe para ver títulos",
+            "Type to find titles",
+        )
+    } else if search.results.is_empty() {
+        lang.t("iptvNoResults")
+    } else {
+        library_label(s, "Resultados", "Resultados", "Results")
+    };
+    panel_line(
+        out,
+        a,
+        title,
+        Rect::new(x, 335., 522., 33.),
+        23.,
+        c(0xc6d8ee, 1.),
+    );
+    if !search.results.is_empty() {
+        let at = if let Target::IptvResult(i) = s.focus {
+            i
+        } else {
+            0
+        };
+        panel_count(out, s, at, search.results.len(), 335.);
+    }
+    for (row, (idx, item)) in search
+        .results
+        .iter()
+        .enumerate()
+        .skip(s.search_window())
+        .take(5)
+        .enumerate()
+    {
+        let r = Rect::new(x, 373. + 88. * row as f32, 536., 81.);
+        let target = Target::IptvResult(idx);
+        let on = s.focus == target;
+        out.shape(r, 12., if on { WHITE } else { c(0xffffff, 0.085) });
+        let poster = Rect::new(x + 6., r.y + 4., 52., 73.);
+        if let Some(key) = item
+            .image
+            .as_deref()
+            .and_then(State::search_cover)
+            .filter(|k| s.tmdb_posters.is_ready(k))
+        {
+            out.cover_image(key, poster, 7.);
+        } else {
+            out.shape(poster, 7., c(0x243245, 1.));
+            out.icon(a, "play", Rect::new(x + 19., r.y + 28., 25., 25.), WHITE);
+        }
+        let kind = if item.kind == crate::iptv_search::IptvKind::Movie {
+            library_label(s, "Filme", "Película", "Movie")
+        } else {
+            library_label(s, "Série", "Serie", "Series")
+        };
+        panel_line(
+            out,
+            a,
+            &item.title,
+            Rect::new(x + 74., r.y + 12., 442., 33.),
+            23.,
+            if on { c(0x0d1521, 1.) } else { WHITE },
+        );
+        panel_line(
+            out,
+            a,
+            kind,
+            Rect::new(x + 74., r.y + 47., 318., 27.),
+            18.,
+            if on { c(0x325170, 1.) } else { c(0xabcbe8, 1.) },
+        );
+        out.control(target, r, false);
     }
 }

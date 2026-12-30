@@ -1109,6 +1109,9 @@ fn raw_call(uri: &str, payload: &Value) -> Result<Value, String> {
     response
 }
 
+/// The end of the error `luna::call` gives when no reply arrives.
+const TIMED_OUT: &str = "The TV service timed out";
+
 fn call(uri: &str, payload: Value) -> Result<Value, String> {
     raw_call(uri, &payload)
         .and_then(checked_response)
@@ -1273,8 +1276,23 @@ fn command_reply(envelope: &Value) -> Result<Value, String> {
     checked_response(response)
 }
 
+/// A refusal is safe to repeat through Homebrew; after a timeout the TV may still be acting on the
+/// request, so it is not sent twice.
+fn needs_elevated_retry(direct: &Result<Value, String>) -> bool {
+    matches!(direct, Err(error) if !error.ends_with(TIMED_OUT))
+}
+
 fn recent_call(command: &crate::recents::Command) -> Result<Value, String> {
     let (uri, payload) = command.request()?;
+    // Homebrew's service exits when idle and takes ~4 s to start again, which delayed every app
+    // opened after a pause. In place of LG's Home, Luma asks the TV itself, as the inventory does.
+    // Close keeps the elevated route.
+    if runs_as_lg_home() && !matches!(command, crate::recents::Command::Close(_)) {
+        let direct = call(uri, payload.clone());
+        if !needs_elevated_retry(&direct) {
+            return direct;
+        }
+    }
     // The native process uses its own authenticated Homebrew connection, as
     // inventory does. Fixed operations only; no app-ID impersonation or retries
     // of mutations after an ambiguous timeout. LG owns close/keep-alive policy.
@@ -1470,6 +1488,14 @@ mod update_argument_tests {
 #[cfg(test)]
 mod home_identity_tests {
     use super::*;
+    #[test]
+    fn a_refused_direct_launch_falls_back_but_a_timeout_is_not_repeated() {
+        assert!(!needs_elevated_retry(&Ok(json!({"returnValue": true}))));
+        assert!(needs_elevated_retry(&Err("uri: Denied method call".into())));
+        assert!(!needs_elevated_retry(&Err(format!("uri: {TIMED_OUT}"))));
+        assert!(include_str!("luna.rs").contains(&format!("Err(\"{TIMED_OUT}\".into())")));
+    }
+
     #[test]
     fn executable_identity_has_priority_over_conflicting_launch_metadata() {
         assert_eq!(

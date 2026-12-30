@@ -1,6 +1,6 @@
 # MONSLUMA + LGIPTV
 
-<!-- MonsLuma 0.4.8 · LGIPTV 1.1.6 -->
+<!-- MonsLuma 0.4.8 · LGIPTV 1.1.8 -->
 
 [English](README.md) · **Português (Brasil)** · [Español](README.es.md)
 
@@ -8,11 +8,11 @@
 
 O **MonsLuma** troca a tela inicial de TVs LG com root por oito temas, recomendações e a sua última série a um toque. O **LGIPTV** é o player que acompanha, agora reescrito como app nativo em Rust. Os dois funcionam juntos ou separados.
 
-> **A versão 0.4.8** traz o **LGIPTV 1.1.6 em Rust**, os favoritos dele no launcher, capas que não ficam mais em branco, Novidades da Semana que se recupera depois de ligar a TV e a correção do papel de parede em instalações novas.
+> **MonsLuma 0.4.8 R2** mostra capas e títulos enquanto você digita e carrega os episódios da temporada selecionada em Favoritos. O **LGIPTV 1.1.8** reconhece a numeração contínua de animes e evita oferecer o próximo episódio durante a abertura.
 >
 > Não inclui canais, listas ou contas: você precisa do seu próprio serviço de IPTV.
 
-[Baixar MonsLuma 0.4.8](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8/com.monsluma_0.4.8_arm.ipk) · [Baixar LGIPTV 1.1.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8/com.sharktie.iptv_1.1.6_arm.ipk) · [Notas da versão](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Relatar um problema](https://github.com/monscriser/LUMAPROJECT/issues)
+[Baixar MonsLuma 0.4.8 R2](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8-r2/com.monsluma_0.4.8_arm.ipk) · [Baixar LGIPTV 1.1.8](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8-r2/com.sharktie.iptv_1.1.8_arm.ipk) · [Notas da versão](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Relatar um problema](https://github.com/monscriser/LUMAPROJECT/issues)
 
 <p align="center">
   <img src="docs/temas/horizonte.jpg" width="49%" alt="Tema Horizonte do MonsLuma com a última série e o botão Continuar">

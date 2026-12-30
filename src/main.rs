@@ -636,6 +636,10 @@ fn script(
             state.hold();
             vec![]
         }
+        "iptv-search" => {
+            state.focus = state::Target::UniversalSearch;
+            state.activate()
+        }
         "wait" => vec![],
         action if action.starts_with("type:") => {
             let field = if state.text_input_active() {
@@ -645,7 +649,7 @@ fn script(
                     Some(state::Subpage::WeatherLocation) => state::TextField::Location,
                     Some(state::Subpage::Input(_)) => state::TextField::InputName,
                     Some(state::Subpage::Greeting) => state::TextField::GreetingName,
-                    _ => state::TextField::Apps,
+                    _ => return Err("Open a text field before typing".into()),
                 }
             };
             if !state.text_input_active() {
@@ -689,7 +693,7 @@ fn input_refresh_active(state: &State, webos: bool, focused: bool, visible: bool
         && focused
         && visible
         && !state.loading
-        && (state.overlay.is_none() || matches!(state.overlay, Some(Overlay::Inputs)))
+        && state.overlay.is_none()
         && state.moving.is_none()
         && state.pressed.is_none()
         && state.recents.visibility == 0.
@@ -3205,8 +3209,7 @@ fn run() -> Result<(), String> {
         return Err("Frame budget ended before the input script completed".into());
     }
     if let Some(path) = options.dump {
-        let state = serde_json::json!({ "page": state.page, "focus": state.focus, "query": state.query,
-            "filter": state.filter, "preferences": state.preferences, "apps": state.apps().iter().map(|a| &a.id).collect::<Vec<_>>(),
+        let state = serde_json::json!({ "page": state.page, "focus": state.focus, "preferences": state.preferences, "apps": state.apps().iter().map(|a| &a.id).collect::<Vec<_>>(),
             "update_status": state.update_status, "available_update": state.available_update,
             "error": state.error, "scroll": state.scroll, "home_scroll": state.home_scroll, "subpage": state.subpage, "modal": state.overlay.is_some(), "weather": state.weather,
             "inventory": state.inventory.apps,

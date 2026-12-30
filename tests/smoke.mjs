@@ -331,7 +331,8 @@ try {
   const restored = await scenario('restored', `${manageApps},enter,down,down,enter`);
   assert.deepEqual(restored.preferences.hidden, []);
   const allApps = await scenario('unfiltered-drawer', 'home,down,down');
-  assert.equal(allApps.query, '');
+  assert.equal(Object.hasOwn(allApps, 'query'), false);
+  assert.equal(Object.hasOwn(allApps, 'filter'), false);
   assert.ok(!allApps.ui_text.includes('Find an app'));
   assert.ok(!allApps.ui_text.includes('Streaming'));
   for (const id of [

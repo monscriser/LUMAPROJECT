@@ -40,6 +40,10 @@ pub fn set_pref(st: &Store, k: &str, on: bool) {
     })
 }
 fn valid(s: &Seg, dur: f64) -> bool {
+    // Algumas fontes incluem créditos iniciais. Só o trecho final pode trocar de episódio.
+    if s.t >= 2 && s.start < dur * 0.70 {
+        return false;
+    }
     let l = s.end - s.start;
     dur >= 60.0 && s.start >= 0.0 && s.end <= dur + 1.0 && (3.0..=MAX_LEN[s.t]).contains(&l)
 }
@@ -232,7 +236,7 @@ impl Db {
             self.st.cache_put(&ck, c.to_string().as_bytes());
             Some(c)
         });
-        ep + v.map_or(0, |c| (1..season).map(|s| c.n(&s.to_string()) as i64).sum())
+        v.map_or(ep, |counts| absolute_number(&counts, season, ep))
     }
     fn introdb(&self, imdb: &str, s: i64, e: i64) -> Result<Vec<Seg>, Err> {
         let v = self.get("introdb", &format!("https://api.introdb.app/segments?imdb_id={}&season={s}&episode={e}", enc(imdb)))?;
@@ -296,7 +300,7 @@ impl Db {
             return vec![];
         }
         let d = dur.round();
-        let ck = format!("skip_seg_v3:{}:{}:{}:{d}:{}:{}", owner(m), m.season, m.episode, m.imdb, m.tmdb);
+        let ck = format!("skip_seg_v4:{}:{}:{}:{d}:{}:{}", owner(m), m.season, m.episode, m.imdb, m.tmdb);
         let un = |v: &Value| v.list("segs").iter().filter_map(|s| Some(Seg { manual_only: s.on("manualOnly"), ..seg(TYPES.iter().position(|t| *t == s.s("type"))?, s.n("start"), s.n("end"), &s.s("src")) })).collect::<Vec<_>>();
         if let Some(v) = self.cache(&ck, |v| if v.on("error") { DAY / 24 } else if v.list("segs").is_empty() { 2 * DAY } else { 30 * DAY }) {
             return un(&v);
@@ -340,6 +344,15 @@ impl Db {
         out
     }
 }
+fn absolute_number(counts: &Value, season: i64, ep: i64) -> i64 {
+    // O provedor pode manter a numeração contínua mesmo separando os episódios por temporada.
+    let count = counts.n(&season.to_string()) as i64;
+    if count > 0 && ep > count {
+        return ep;
+    }
+    ep + (1..season).map(|s| counts.n(&s.to_string()) as i64).sum::<i64>()
+}
+
 fn owner(m: &Meta) -> String {
     if m.series_id.is_empty() { name_key(&m.series_name) } else { m.series_id.clone() }
 }
@@ -512,7 +525,8 @@ pub fn effective(st: &Store, m: &Meta, fetched: &[Seg], cues: &[Seg], dur: f64) 
     let all = st.get("skip_fix_v1");
     (0..4)
         .filter_map(|t| {
-            let f = fetched.iter().find(|s| s.t == t);
+            // Revalide também os marcadores gravados em versões anteriores.
+            let f = fetched.iter().find(|s| s.t == t && valid(s, dur));
             let (a, b) = fix(st, m, t);
             let shared = || {
                 let own = fix_key(m);
@@ -614,6 +628,23 @@ mod t {
         let off = Db { ext: Some("http://127.0.0.1:1".into()), ..d };
         assert_eq!(off.fetch(&m(2), 1430.0), s);
         assert!(off.fetch(&m(3), 1430.0).is_empty());
+    }
+    #[test]
+    fn numeracao_continua_nao_soma_temporadas_duas_vezes() {
+        let counts = json!({"1":8,"2":22,"3":17});
+        assert_eq!(absolute_number(&counts, 3, 79), 79);
+        assert_eq!(absolute_number(&counts, 3, 2), 32);
+    }
+    #[test]
+    fn creditos_iniciais_nao_avancam_episodio() {
+        let st = temp();
+        let db = vec![seg(0, 1.0, 106.0, "introdb"), seg(2, 1312.0, 1382.0, "introdb"), seg(3, 0.0, 180.89, "theintrodb")];
+        let list = effective(&st, &m(79), &db, &[], 1417.0);
+        assert_eq!(active(&list, 2.0, false).unwrap().t, 0);
+        assert!(active(&list, 107.0, false).is_none());
+        assert_eq!(active(&list, 1320.0, false).unwrap().t, 2);
+        let end = seg(3, 1383.0, 1416.0, "outro");
+        assert_eq!(pick(&[db, vec![end.clone()]], 1417.0).last(), Some(&end));
     }
     #[test]
     fn preferencias() {

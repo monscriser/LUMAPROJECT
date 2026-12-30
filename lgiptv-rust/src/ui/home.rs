@@ -128,6 +128,16 @@ enum Act {
     Vod,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Art {
+    /// panorâmica do programa ou da série
+    Wide,
+    /// logotipo oficial da emissora
+    Official,
+    /// imagem que veio na lista
+    #[default]
+    Icon,
+}
 impl App {
     pub fn fix_home_focus(&mut self) {
         let h = &mut self.home;
@@ -496,16 +506,20 @@ impl App {
         }
     }
 
-    /// Nomes a procurar para o canal em foco: o programa no ar e a série do canal.
-    fn banner_names(&self) -> Vec<String> {
+    /// Nomes a procurar para o canal em foco: o programa no ar e, marcada, a série do canal.
+    fn banner_names(&self) -> Vec<(String, bool)> {
         let Some(c) = self.cur_chan() else { return vec![] };
         let g = self.epg_of(&c.id);
-        let on = g.as_ref().and_then(|g| epg::now_next(g, now()).0).map(|p| p.title.clone());
-        [on.unwrap_or_default(), crate::banner::show_name(&c.name)].into_iter().filter(|n| !n.is_empty()).collect()
+        let on = g.as_ref().and_then(|g| epg::now_next(g, now()).0).map(|p| p.title.clone()).filter(|n| !n.is_empty());
+        let cat = self.home.live.as_ref().and_then(|l| l.cats.iter().find(|x| x.id == c.cat)).map_or("", |x| x.name.as_str());
+        on.into_iter().map(|n| (n, false)).chain(crate::banner::show_names(&c.name, cat).into_iter().map(|n| (n, true))).collect()
+    }
+    fn banner_key(n: &[(String, bool)]) -> String {
+        n.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join("|")
     }
     fn ask_banner(&mut self) {
         let n = self.banner_names();
-        let k = n.join("|");
+        let k = Self::banner_key(&n);
         let Some(c) = self.ctx.clone().filter(|_| !n.is_empty() && !self.banners.contains_key(&k)) else { return };
         if self.banners.len() > 300 {
             self.banners.clear()
@@ -519,17 +533,23 @@ impl App {
             }
         })
     }
-    /// Imagem do painel: (endereço, é panorâmica). Vazio enquanto procura.
-    fn live_art(&self) -> (String, bool) {
-        let logo = || self.cur_chan().map_or(String::new(), |c| self.ctx.as_ref().map_or(String::new(), |x| x.cfg.abs(&c.icon)));
+    /// Imagem do painel. Endereço vazio enquanto procura.
+    fn live_art(&self) -> (String, Art) {
+        let logo = || {
+            let Some(c) = self.cur_chan() else { return Default::default() };
+            let u = crate::banner::official(&c.name);
+            if !u.is_empty() && !self.imgs.failed(&u, Size::Banner) {
+                return (u, Art::Official);
+            }
+            (self.ctx.as_ref().map_or(String::new(), |x| x.cfg.abs(&c.icon)), Art::Icon)
+        };
         let n = self.banner_names();
         if n.is_empty() {
-            return (logo(), false);
+            return logo();
         }
-        match self.banners.get(&n.join("|")) {
-            Some(Some(u)) if !u.is_empty() && self.imgs.failed(u, Size::Wide) => (logo(), false),
-            Some(Some(u)) if !u.is_empty() => (u.clone(), true),
-            Some(Some(_)) => (logo(), false),
+        match self.banners.get(&Self::banner_key(&n)) {
+            Some(Some(u)) if u.is_empty() || self.imgs.failed(u, Size::Wide) => logo(),
+            Some(Some(u)) => (u.clone(), Art::Wide),
             _ => Default::default(),
         }
     }
@@ -1120,8 +1140,11 @@ impl App {
         let tab = self.home.tab;
         // No Ao vivo, a imagem do canal aparece bem fraca atrás da página.
         if tab == 1 {
-            let (u, wide) = self.live_art();
-            if let Ok(t) = self.imgs.get(&u, if wide { Size::Wide } else { Size::Banner }) {
+            let (u, art) = self.live_art();
+            // Logotipo oficial ampliado para a tela toda viraria uma mancha de cor.
+            if art != Art::Official
+                && let Ok(t) = self.imgs.get(&u, if art == Art::Wide { Size::Wide } else { Size::Banner })
+            {
                 d.cover(r(0.0, 0.0, 1600.0, 744.0), 0.0, t, 0.34, 0xffffff1c);
                 veil(d)
             }
@@ -1213,22 +1236,29 @@ impl App {
         }
         let n = h.chans.len();
         if let Some(c) = self.cur_chan().cloned() {
-            let (u, wide) = self.live_art();
+            let (u, art) = self.live_art();
             let b = r(550.0, 224.0, 970.0, 530.0);
             d.rect(b, 16.0, 0x151d2aff);
             // Panorâmica preenche o painel. Logotipo, como na referência: a imagem inteira ocupa o painel, sem limite de ampliação.
-            if wide {
+            if art == Art::Wide {
                 if let Ok(t) = self.imgs.get(&u, Size::Wide) {
                     d.cover(b, 16.0, t, 0.25, WHITE);
                     // Fotos claras não podem apagar o texto.
                     d.rect(b, 16.0, 0x06090f4d)
                 }
-            } else if let Ok(t) = self.imgs.get(&u, Size::Banner) {
+            } else if art == Art::Icon && let Ok(t) = self.imgs.get(&u, Size::Banner) {
                 let k = (b.w / t.1).min(b.h / t.2);
                 let (w, hh) = (t.1 * k, t.2 * k);
                 d.contain(r(b.x + (b.w - w) / 2.0, b.y + (b.h - hh) / 2.0, w, hh), t, WHITE)
             }
             d.shade(b, 16.0, 0.0, 1.0, 0x06090f00, 0x06090ff5);
+            // Logotipo oficial: perto do tamanho original, por cima do escurecimento e acima do texto.
+            if art == Art::Official && let Ok(t) = self.imgs.get(&u, Size::Banner) {
+                let q = r(b.x + 265.0, b.y + 36.0, 440.0, 180.0);
+                let k = (q.w / t.1).min(q.h / t.2);
+                let (w, hh) = (t.1 * k, t.2 * k);
+                d.contain(r(q.x + (q.w - w) / 2.0, q.y + (q.h - hh) / 2.0, w, hh), t, WHITE)
+            }
             let g = self.epg_of(&c.id);
             let t = now();
             let (cur, nx) = g.as_ref().map_or((None, None), |g| epg::now_next(g, t));

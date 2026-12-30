@@ -89,7 +89,6 @@ fn signal_never_overrides_the_official_cable_state_or_auto_visibility() {
 #[test]
 fn live_signal_keeps_card_geometry_names_apps_and_preferences() {
     let mut state = ready();
-    state.overlay = Some(crate::state::Overlay::Inputs);
     let id = state.inventory.inputs[0].id.clone();
     state.preferences.set_input_name(&id, "Mac");
     state.focus = Target::Input(id.clone());
@@ -138,7 +137,6 @@ fn live_signal_keeps_card_geometry_names_apps_and_preferences() {
 #[test]
 fn disconnect_reconciles_home_focus_and_preserves_visibility_overrides() {
     let mut state = ready();
-    state.overlay = Some(crate::state::Overlay::Inputs);
     let id = state.inventory.inputs[0].id.clone();
     state.focus = Target::Input(id.clone());
     let mut inputs = state.inventory.inputs.clone();
@@ -304,7 +302,6 @@ fn snapshots_wait_for_release_and_yield_to_a_newer_full_inventory() {
 #[test]
 fn a_disconnect_snapshot_cannot_move_the_pressed_card_before_release() {
     let mut state = ready();
-    state.overlay = Some(crate::state::Overlay::Inputs);
     let id = state.inventory.inputs[0].id.clone();
     state.pressed = Some(Target::Input(id.clone()));
     let mut inputs = state.inventory.inputs.clone();

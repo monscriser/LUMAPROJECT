@@ -82,26 +82,43 @@ pub struct TmdbTvShow {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TmdbSeason {
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub id: u32,
     pub season_number: u32,
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub overview: String,
     pub poster_path: Option<String>,
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub air_date: String,
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub episode_count: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TmdbEpisode {
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub id: u32,
     pub episode_number: u32,
     pub season_number: u32,
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub overview: String,
     pub still_path: Option<String>,
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub air_date: String,
+    #[serde(default, deserialize_with = "detail_or_default")]
     pub vote_average: f32,
     pub runtime: Option<u32>,
+}
+
+// A missing air date or synopsis must not discard the entire episode.
+fn detail_or_default<'de, T: Deserialize<'de> + Default, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -215,10 +232,6 @@ impl TmdbClient {
         });
 
         client
-    }
-
-    pub fn config(&self) -> TmdbConfig {
-        self.config.lock().map(|c| c.clone()).unwrap_or_default()
     }
 
     fn worker_loop(
@@ -579,9 +592,7 @@ impl TmdbClient {
                     )
                     .ok()
                     .filter(|r| !weekly || r.results.len() >= 4)
-                    .or_else(|| {
-                        Self::do_request(&agent_clone, &config_clone, &fallback_url).ok()
-                    });
+                    .or_else(|| Self::do_request(&agent_clone, &config_clone, &fallback_url).ok());
                     if let Some(result) = res {
                         Self::set_cache(&cache_clone, key_clone, result);
                     }
@@ -593,9 +604,9 @@ impl TmdbClient {
         let primary_url = build_url(weekly);
         let result: TmdbResponse<TmdbTvShow> =
             match Self::do_request::<TmdbResponse<TmdbTvShow>>(agent, config, &primary_url) {
-            Ok(r) if !weekly || r.results.len() >= 4 => r,
-            _ => Self::do_request(agent, config, &build_url(false))?,
-        };
+                Ok(r) if !weekly || r.results.len() >= 4 => r,
+                _ => Self::do_request(agent, config, &build_url(false))?,
+            };
 
         Self::set_cache(tv_cache, key, result.clone());
         Ok(result)
@@ -654,9 +665,7 @@ impl TmdbClient {
                     )
                     .ok()
                     .filter(|r| !weekly || r.results.len() >= 4)
-                    .or_else(|| {
-                        Self::do_request(&agent_clone, &config_clone, &fallback_url).ok()
-                    });
+                    .or_else(|| Self::do_request(&agent_clone, &config_clone, &fallback_url).ok());
                     if let Some(result) = res {
                         Self::set_cache(&cache_clone, key_clone, result);
                     }
@@ -668,9 +677,9 @@ impl TmdbClient {
         let primary_url = build_url(weekly);
         let result: TmdbResponse<TmdbTvShow> =
             match Self::do_request::<TmdbResponse<TmdbTvShow>>(agent, config, &primary_url) {
-            Ok(r) if !weekly || r.results.len() >= 4 => r,
-            _ => Self::do_request(agent, config, &build_url(false))?,
-        };
+                Ok(r) if !weekly || r.results.len() >= 4 => r,
+                _ => Self::do_request(agent, config, &build_url(false))?,
+            };
 
         Self::set_cache(tv_cache, key, result.clone());
         Ok(result)
@@ -692,10 +701,7 @@ impl TmdbClient {
                 let key_clone = key.clone();
                 let tv_id_clone = tv_id;
                 std::thread::spawn(move || {
-                    let url = format!(
-                        "{}/tv/{}?append_to_response=seasons",
-                        TMDB_BASE_URL, tv_id_clone
-                    );
+                    let url = format!("{}/tv/{}", TMDB_BASE_URL, tv_id_clone);
                     if let Ok(response) =
                         Self::do_request::<serde_json::Value>(&agent_clone, &config_clone, &url)
                     {
@@ -716,7 +722,7 @@ impl TmdbClient {
             return Ok(cached);
         }
 
-        let url = format!("{}/tv/{}?append_to_response=seasons", TMDB_BASE_URL, tv_id);
+        let url = format!("{}/tv/{}", TMDB_BASE_URL, tv_id);
         let response: serde_json::Value = Self::do_request(agent, config, &url)?;
 
         let seasons: Vec<TmdbSeason> = response["seasons"]
@@ -1099,10 +1105,12 @@ enum TmdbJob {
         config: TmdbConfig,
     },
     Seasons {
+        config: TmdbConfig,
         request_id: u64,
         tv_id: u32,
     },
     Episodes {
+        config: TmdbConfig,
         request_id: u64,
         tv_id: u32,
         season: u32,
@@ -1162,18 +1170,21 @@ impl TmdbService {
                             };
                             (request_id, section, page, config, result)
                         }
-                        TmdbJob::Seasons { request_id, tv_id } => {
-                            let config = client.config();
+                        TmdbJob::Seasons {
+                            request_id,
+                            tv_id,
+                            config,
+                        } => {
                             client.set_config(config.clone());
                             let result = client.get_seasons(tv_id).map(TmdbItems::Seasons);
                             (request_id, TmdbSection::TrendingMovies, 0, config, result)
                         }
                         TmdbJob::Episodes {
+                            config,
                             request_id,
                             tv_id,
                             season,
                         } => {
-                            let config = client.config();
                             client.set_config(config.clone());
                             let result =
                                 client.get_episodes(tv_id, season).map(TmdbItems::Episodes);
@@ -1228,18 +1239,34 @@ impl TmdbService {
             })
     }
 
-    pub fn request_seasons(&self, request_id: u64, tv_id: u32) -> Result<(), String> {
+    pub fn request_seasons(
+        &self,
+        request_id: u64,
+        tv_id: u32,
+        config: TmdbConfig,
+    ) -> Result<(), String> {
         self.sender
-            .try_send(TmdbJob::Seasons { request_id, tv_id })
+            .try_send(TmdbJob::Seasons {
+                request_id,
+                tv_id,
+                config,
+            })
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => "TMDB request queue is full".to_string(),
                 mpsc::TrySendError::Disconnected(_) => "TMDB worker stopped".to_string(),
             })
     }
 
-    pub fn request_episodes(&self, request_id: u64, tv_id: u32, season: u32) -> Result<(), String> {
+    pub fn request_episodes(
+        &self,
+        request_id: u64,
+        tv_id: u32,
+        season: u32,
+        config: TmdbConfig,
+    ) -> Result<(), String> {
         self.sender
             .try_send(TmdbJob::Episodes {
+                config,
                 request_id,
                 tv_id,
                 season,
@@ -1276,5 +1303,33 @@ impl TmdbService {
 impl Default for TmdbService {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+impl TmdbService {
+    pub(crate) fn test_queue() -> (
+        Self,
+        mpsc::SyncSender<TmdbReply>,
+        impl Fn() -> (u64, u32, Option<u32>, TmdbConfig),
+    ) {
+        let (sender, jobs) = mpsc::sync_channel(8);
+        let (replies, receiver) = mpsc::sync_channel(8);
+        (Self { sender, receiver }, replies, move || {
+            match jobs.try_recv().expect("detail request") {
+                TmdbJob::Seasons {
+                    request_id,
+                    tv_id,
+                    config,
+                } => (request_id, tv_id, None, config),
+                TmdbJob::Episodes {
+                    request_id,
+                    tv_id,
+                    season,
+                    config,
+                } => (request_id, tv_id, Some(season), config),
+                _ => panic!("expected detail request"),
+            }
+        })
     }
 }

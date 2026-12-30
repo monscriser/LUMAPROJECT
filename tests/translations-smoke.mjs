@@ -218,8 +218,8 @@ try {
   assert.equal(backgroundOptions.modal, true);
   assert.equal(backgroundOptions.focus, 'UseBackground');
   for (const key of ['useBackground', 'deleteBackground']) contains(backgroundOptions, key, 'zh');
-  const keyboard = await scenario('zh-keyboard', 'apps,type:Netflix');
-  for (const key of ['findApp', 'space', 'delete', 'clear', 'done']) contains(keyboard, key, 'zh');
+  const keyboard = await scenario('zh-keyboard', 'iptv-search,type:Netflix');
+  for (const key of ['space', 'delete', 'clear']) contains(keyboard, key, 'zh');
   const widgetSettings = await scenario('zh-widget-manager', widgetsPage);
   assert.equal(widgetSettings.focus, 'WidgetAdd');
   for (const key of ['widgets', 'addWidget', 'resetWidgets', 'shortcuts'])
@@ -267,8 +267,8 @@ try {
 
   const portugueseDialog = await scenario('pt-dialog', manageApps);
   for (const key of ['removeFavorite', 'hideApp']) contains(portugueseDialog, key, 'pt');
-  const portugueseKeyboard = await scenario('pt-keyboard', 'apps,type:Netflix');
-  for (const key of ['findApp', 'space', 'delete', 'clear', 'done'])
+  const portugueseKeyboard = await scenario('pt-keyboard', 'iptv-search,type:Netflix');
+  for (const key of ['space', 'delete', 'clear'])
     contains(portugueseKeyboard, key, 'pt');
   const portugueseInputs = await scenario('pt-input-options', `${inputsPage},enter`);
   for (const key of ['stateOn', 'stateOff', 'stateAuto', 'inputWhenConnected'])
@@ -341,8 +341,8 @@ try {
   const vietnameseCancel = await scenario('vi-delete-cancel', `${deleteConfirmation},enter`);
   assert.deepEqual(vietnameseCancel.focus, { Option: 2 });
   assert.ok(vietnameseCancel.apps.includes('netflix'), 'Cancel must not delete the app');
-  const vietnameseKeyboard = await scenario('vi-keyboard', 'apps,type:Netflix');
-  for (const key of ['findApp', 'space', 'delete', 'clear', 'done'])
+  const vietnameseKeyboard = await scenario('vi-keyboard', 'iptv-search,type:Netflix');
+  for (const key of ['space', 'delete', 'clear'])
     contains(vietnameseKeyboard, key, 'vi');
 
   const vietnameseWeather = await scenario(

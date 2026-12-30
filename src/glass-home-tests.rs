@@ -1228,17 +1228,6 @@ fn input_connection_dot_only_appears_on_hover_remote_focus_or_press() {
             (pill.x, pill.y, pill.w, pill.h),
             (after.x, after.y, after.w, after.h)
         );
-        state.overlay = Some(Overlay::Inputs);
-        let popup = scene(&state);
-        let row = popup
-            .controls
-            .iter()
-            .find(|control| control.target == target)
-            .unwrap()
-            .rect;
-        assert!(popup.draw.iter().any(|draw| matches!(draw,
-            Draw::Shape(rect, radius, _, color) if rect.w == 10. && *radius == 5.
-                && row.contains(rect.x, rect.y) && *color == selected)));
     }
 }
 
@@ -1778,20 +1767,22 @@ fn hiding_a_docked_app_cannot_leave_focus_on_an_invisible_card() {
 }
 
 #[test]
-fn connecting_the_first_input_gives_an_empty_dropdown_a_valid_remote_target() {
+fn reconnecting_an_input_restores_its_direct_header_action() {
     let mut state = ready();
-    for input in &mut state.inventory.inputs {
+    let mut inputs = state.inventory.inputs.clone();
+    for input in &mut inputs {
         input.connected = Some(false);
     }
-    state.focus = Target::InputsMenu;
-    state.activate();
-    assert_eq!(state.focus, Target::InputsMenu);
-    let mut inputs = state.inventory.inputs.clone();
-    inputs[0].connected = Some(true);
     let id = inputs[0].id.clone();
+    let target = Target::Input(id.clone());
+    state.set_inputs(inputs.clone());
+    assert!(!controls(&state).iter().any(|c| c.target == target));
+    inputs[0].connected = Some(true);
     state.set_inputs(inputs);
-    assert_eq!(state.focus, Target::Input(id.clone()));
+    let visible = controls(&state);
+    assert!(visible.iter().any(|c| c.target == target));
+    state.focus(target.clone(), &visible);
     assert_eq!(state.activate(), vec![Effect::Launch(id)]);
-    assert_eq!(state.focus, Target::InputsMenu);
+    assert_eq!(state.focus, target);
     assert!(state.overlay.is_none());
 }

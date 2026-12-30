@@ -1,14 +1,14 @@
 {
   "id": "com.sharktie.iptv",
   "title": "IPTV player",
-  "version": "1.1.6",
+  "version": "1.1.8",
   "appDescription": "LGIPTV nativo em Rust para TVs LG webOS",
   "iconUri": "https://raw.githubusercontent.com/monscriser/LUMAPROJECT/main/lgiptv-rust/assets/icon.png",
   "sourceUrl": "https://github.com/monscriser/LUMAPROJECT/tree/main/lgiptv-rust",
   "rootRequired": false,
-  "ipkUrl": "https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8/com.sharktie.iptv_1.1.6_arm.ipk",
+  "ipkUrl": "https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8-r2/com.sharktie.iptv_1.1.8_arm.ipk",
   "ipkHash": {
-    "sha256": "87771f6ed85ea0a9d4231cfae3d15560ce85d34db625df4f644bd009dffa9a52"
+    "sha256": "b90856f8c789e6b42d84169edb9fc61ff67f18ee2f96b2189ade35e9913c698f"
   },
-  "ipkSize": 3356814
+  "ipkSize": 3359734
 }

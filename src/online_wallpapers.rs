@@ -498,7 +498,7 @@ fn fetch_category_catalog(
                 items.append(&mut wh);
             }
             if items.len() < 12
-                && let Ok(mut wh2) = fetch_wallhaven(agent, "apple", WallpaperCategory::Apple)
+                && let Ok(wh2) = fetch_wallhaven(agent, "apple", WallpaperCategory::Apple)
             {
                 for item in wh2 {
                     if !items.iter().any(|existing| existing.id == item.id) {

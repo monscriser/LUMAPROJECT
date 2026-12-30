@@ -622,8 +622,8 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
     if state.iptv_search.open && !matches!(state.overlay, Some(Overlay::Keyboard)) {
         iptv_search_view(&mut out, state, assets);
     }
-    if matches!(state.overlay, Some(Overlay::Inputs | Overlay::Settings)) {
-        corner_menu(&mut out, state, assets);
+    if matches!(state.overlay, Some(Overlay::Settings)) {
+        settings_menu(&mut out, state, assets);
     }
     if let Some(
         overlay @ (Overlay::Options { .. }
@@ -679,7 +679,6 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
             Overlay::SystemKeyboard
             | Overlay::Recents { .. }
             | Overlay::TmdbFavorites { .. }
-            | Overlay::Inputs
             | Overlay::Settings => {}
         }
         if !matches!(
@@ -693,7 +692,10 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
     // TMDB detail view (seasons/episodes) - rendered as a modal when focused
     if matches!(
         state.focus,
-        Target::TmdbDetail { .. } | Target::TmdbSeason(_) | Target::TmdbEpisode(_)
+        Target::TmdbDetail { .. }
+            | Target::TmdbSeason(_)
+            | Target::TmdbEpisode(_)
+            | Target::DetailClose
     ) {
         tmdb_detail_view(&mut out, state, assets);
     }
@@ -760,9 +762,11 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         .map(|label| assets.width(label, text(20.8, 550, -0.02)).ceil() + 56.)
         .collect();
     let bar_width = tab_widths.iter().sum::<f32>() + 8. * tab_widths.len() as f32 + 64.;
-    let bar_x = 960. - bar_width / 2.;
     let origin = 96.;
-    let available = bar_x - 16. - origin;
+    // Keep space for the HDMI labels when translations widen the tab bar.
+    let bar_x = (960. - bar_width / 2.)
+        .max((origin + 16. + inputs.len() as f32 * 108.).min(1510. - bar_width));
+    let available = if station { 1496. } else { bar_x } - 16. - origin;
     let max_width = ((available - inputs.len().saturating_sub(1) as f32 * 10.)
         / inputs.len().max(1) as f32)
         .min(240.);
@@ -1104,124 +1108,48 @@ fn horizontal_actions(out: &mut Scene, state: &State, assets: &Assets) {
     out.fade(start, 1. - state.drawer_progress(), 1.);
 }
 
-fn corner_menu(out: &mut Scene, state: &State, assets: &Assets) {
+fn settings_menu(out: &mut Scene, state: &State, assets: &Assets) {
     let language = state.preferences.language;
-    if matches!(state.overlay, Some(Overlay::Settings)) {
-        // Independent floating controls, not nested glass inside a glass panel.
-        let panel = Rect::new(1496., 132., 340., 156.);
-        out.controls.clear();
-        out.modal = Some(panel);
-        for (index, (target, label, icon)) in [
-            (
-                Target::LumaSettings,
-                language.t("launcherSettings"),
-                "luma-mark",
-            ),
-            (Target::TvSettings, language.t("deviceSettings"), "settings"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let rect = Rect::new(panel.x, panel.y + index as f32 * 84., panel.w, 72.);
-            out.shadow(rect, 28., 24., 8., 0.24);
-            let focused = state.focus == target;
-            out.draw.push(Draw::Glass(
-                rect,
-                28.,
-                c(if focused { 0xe5ebf0 } else { 0x202020 }, 0.96),
-            ));
-            let foreground = if focused { c(0x242424, 1.) } else { WHITE };
-            out.icon(
-                assets,
-                icon,
-                Rect::new(rect.x + 20., rect.y + 22., 28., 28.),
-                foreground,
-            );
-            let (label, style) = assets.fit_line(label, text(22., 550, -0.02), rect.w - 88., 18.);
-            out.text(
-                label,
-                Rect::new(rect.x + 68., rect.y + 22., rect.w - 88., 32.),
-                style,
-                foreground,
-                false,
-            );
-            out.control(target, rect, false);
-        }
-        return;
-    }
-    let entries: Vec<_> = state
-        .inventory
-        .inputs
-        .iter()
-        .filter(|input| state.preferences.input_visible(input))
-        .map(|input| {
-            (
-                Target::Input(input.id.clone()),
-                state.preferences.input_title(input).to_owned(),
-                format!(
-                    "input-{}",
-                    state
-                        .preferences
-                        .input_icon(&input.id)
-                        .unwrap_or_else(|| input_icon(input, state.preferences.input_name(input)))
-                ),
-                input_status_color(input),
-            )
-        })
-        .collect();
-    let panel = Rect::new(
-        84.,
-        128.,
-        480.,
-        (entries.len().max(1) as f32 * 76. + 24.).min(900.),
-    );
+    // Independent floating controls, not nested glass inside a glass panel.
+    let panel = Rect::new(1496., 132., 340., 156.);
     out.controls.clear();
     out.modal = Some(panel);
-    out.shadow(panel, 28., 36., 14., 0.3);
-    out.glass(panel, 28.);
-    out.draw.push(Draw::Clip(Some(panel)));
-    if entries.is_empty() {
-        out.text(
-            language.t("noInputs"),
-            Rect::new(panel.x + 24., panel.y + 30., panel.w - 48., 36.),
-            text(22., 500, 0.),
-            WHITE,
-            true,
-        );
-    }
-    for (index, (target, label, icon, status_color)) in entries.into_iter().enumerate() {
-        let rect = Rect::new(
-            panel.x + 12.,
-            panel.y + 12. + index as f32 * 76.,
-            panel.w - 24.,
-            68.,
-        );
-        if state.focus == target {
-            out.shape(rect, 18., c(0xffffff, 0.20));
-            out.border(rect, 18., 2., c(0xffffff, 0.7));
-        }
+    for (index, (target, label, icon)) in [
+        (
+            Target::LumaSettings,
+            language.t("launcherSettings"),
+            "luma-mark",
+        ),
+        (Target::TvSettings, language.t("deviceSettings"), "settings"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rect = Rect::new(panel.x, panel.y + index as f32 * 84., panel.w, 72.);
+        out.shadow(rect, 28., 24., 8., 0.24);
+        let focused = state.focus == target;
+        out.draw.push(Draw::Glass(
+            rect,
+            28.,
+            c(if focused { 0xe5ebf0 } else { 0x202020 }, 0.96),
+        ));
+        let foreground = if focused { c(0x242424, 1.) } else { WHITE };
         out.icon(
             assets,
-            &icon,
-            Rect::new(rect.x + 18., rect.y + 16., 36., 36.),
-            WHITE,
+            icon,
+            Rect::new(rect.x + 20., rect.y + 22., 28., 28.),
+            foreground,
         );
-        let (label, style) = assets.fit_line(&label, text(23., 550, -0.02), rect.w - 112., 18.);
+        let (label, style) = assets.fit_line(label, text(22., 550, -0.02), rect.w - 88., 18.);
         out.text(
             label,
-            Rect::new(rect.x + 72., rect.y + 20., rect.w - 112., 32.),
+            Rect::new(rect.x + 68., rect.y + 22., rect.w - 88., 32.),
             style,
-            WHITE,
+            foreground,
             false,
-        );
-        out.shape(
-            Rect::new(rect.x + rect.w - 28., rect.y + 29., 10., 10.),
-            5.,
-            c(status_color, 1.),
         );
         out.control(target, rect, false);
     }
-    out.draw.push(Draw::Clip(None));
 }
 
 fn drawer_label(assets: &Assets, app: &App, rect: Rect) -> Draw {
@@ -1633,7 +1561,7 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
     if state.overlay.is_none() {
         dock_status_pills(out, state, assets);
     } else if matches!(state.preferences.home_theme.as_str(), "mare" | "estacao")
-        && matches!(state.overlay, Some(Overlay::Settings | Overlay::Inputs))
+        && matches!(state.overlay, Some(Overlay::Settings))
     {
         let count = out.controls.len();
         dock_status_pills(out, state, assets);
@@ -5246,7 +5174,10 @@ fn tmdb_detail_view(out: &mut Scene, state: &State, assets: &Assets) {
 
     let close = Rect::new(1600., 158., 48., 48.);
     out.icon(assets, "close", close.inset(14.), WHITE);
-    out.control(Target::IptvSearchClose, close, false);
+    if state.focus == Target::DetailClose {
+        out.ring(close, 24.);
+    }
+    out.control(Target::DetailClose, close, false);
 
     let poster_rect = Rect::new(270., 270., 300., 450.);
     if let Some(key) = card
@@ -5268,14 +5199,18 @@ fn tmdb_detail_view(out: &mut Scene, state: &State, assets: &Assets) {
         _ => None,
     };
     if state.tmdb_detail_seasons.is_empty() {
-        let message = if state.tmdb_detail_loading {
-            "tmdbLoading"
-        } else {
-            "tmdbNoResults"
-        };
         out.text(
-            language.t(message),
-            Rect::new(seasons_x, 280., seasons_width, 36.),
+            if state.tmdb_detail_loading {
+                language.t("tmdbLoading")
+            } else {
+                library_label(
+                    state,
+                    "Sem temporadas. OK para tentar de novo.",
+                    "Sin temporadas. OK para reintentar.",
+                    "No seasons. Press OK to retry.",
+                )
+            },
+            Rect::new(seasons_x, 280., 960., 36.),
             text(21., 450, -0.02),
             c(0xeeeeee, 0.75),
             false,
@@ -5289,7 +5224,7 @@ fn tmdb_detail_view(out: &mut Scene, state: &State, assets: &Assets) {
             false,
         );
         let len = state.tmdb_detail_seasons.len();
-        for (row, idx) in (detail_window(len, season_focus)..len)
+        for (row, idx) in (detail_window(len, season_focus.or(state.tmdb_detail_season))..len)
             .take(DETAIL_ROWS)
             .enumerate()
         {
@@ -5361,7 +5296,12 @@ fn tmdb_detail_view(out: &mut Scene, state: &State, assets: &Assets) {
             );
         } else if state.tmdb_detail_episodes.is_empty() {
             out.text(
-                language.t("tmdbNoResults"),
+                library_label(
+                    state,
+                    "Sem episódios. OK para tentar de novo.",
+                    "Sin episodios. OK para reintentar.",
+                    "No episodes. Press OK to retry.",
+                ),
                 Rect::new(episodes_x, DETAIL_TOP, episodes_width, 36.),
                 text(21., 450, -0.02),
                 c(0xeeeeee, 0.75),
@@ -6724,7 +6664,6 @@ fn keyboard(out: &mut Scene, state: &State, assets: &Assets) {
             TextField::IptvServer => language.t("iptvServer"),
             TextField::IptvUsername => language.t("iptvUsername"),
             TextField::IptvPassword => language.t("iptvPassword"),
-            TextField::Apps => language.t("findApp"),
         },
         Rect::new(389., 324., 1000., 44.),
         text(37.6, 500, -0.055).leading(1.1),
@@ -6960,7 +6899,7 @@ mod tests {
     }
 
     #[test]
-    fn input_dropdown_rows_and_names_fit_every_language() {
+    fn header_input_names_fit_every_language() {
         let assets = assets();
         let mut state = State::new(Preferences::default());
         let mut inventory = demo_inventory();
@@ -6991,8 +6930,7 @@ mod tests {
         for language in Language::ALL {
             state.preferences.language = language;
             let mut scene = Scene::new();
-            state.overlay = Some(Overlay::Inputs);
-            corner_menu(&mut scene, &state, &assets);
+            header(&mut scene, &state, &assets, OffsetDateTime::UNIX_EPOCH);
             let cards: Vec<_> = scene
                 .controls
                 .iter()
@@ -7000,16 +6938,16 @@ mod tests {
                 .map(|control| control.rect)
                 .collect();
             assert_eq!(cards.len(), 4);
-            assert!(cards.iter().all(|card| card.x == cards[0].x));
+            assert!(cards.iter().all(|card| card.y == cards[0].y));
             assert!(
                 cards
                     .windows(2)
-                    .all(|pair| pair[0].y + pair[0].h < pair[1].y)
+                    .all(|pair| pair[0].x + pair[0].w < pair[1].x)
             );
             assert!(scene.draw.iter().any(|draw| matches!(
                 draw,
-                Draw::Text(value, _, style, ..) if value.starts_with('W') && value.ends_with('…')
-                    && style.size == 18.
+                Draw::Text(value, _, style, ..) if value.ends_with('…')
+                    && style.size >= 14.
             )));
             for draw in &scene.draw {
                 let Draw::Text(value, rect, style, ..) = draw else {
