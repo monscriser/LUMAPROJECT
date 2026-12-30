@@ -1,58 +1,81 @@
-# LUMAPROJECT — MonsLuma + LG-IPTV (webOS 5 & webOS 25)
+# MonsLuma e LG-IPTV para LG webOS
 
-Launcher nativo em Rust/SDL2 para Smart TVs LG webOS (fork de [ecklf/lg-luma](https://github.com/ecklf/lg-luma)) integrado ao player [sharktie/lg-iptv](https://github.com/sharktie/lg-iptv) customizado, com foco em fluidez pelo controle remoto, cores adaptativas de alto contraste, novidades reais de streaming cruzadas com o catálogo IPTV e pular abertura automático multi-API.
+O **MonsLuma** substitui a tela inicial da TV e reúne apps, filmes, séries e canais ao vivo. Com o **LG-IPTV**, você pode abrir um destaque direto no player ou continuar a última série pelo controle remoto.
 
-> **Privacidade:** Nenhuma credencial pessoal de IPTV, token, chave de pareamento, servidor privado ou localização pessoal está incluída neste repositório ou na release.
+[Baixar MonsLuma 0.4.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.6/com.monsluma_0.4.6_arm.ipk) · [Baixar LG-IPTV 1.0.35](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.6/com.sharktie.iptv_custom_1.0.35_all.ipk) · [Notas da versão e hashes](https://github.com/monscriser/LUMAPROJECT/releases/tag/v0.4.6)
 
-[Baixar o MonsLuma 0.4.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.6/com.monsluma_0.4.6_arm.ipk) · [Baixar o LG-IPTV 1.0.35](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.6/com.sharktie.iptv_custom_1.0.35_all.ipk)
+**Código-fonte** · [MonsLuma em Rust e SDL2](src/) · [LG-IPTV em HTML, CSS e JavaScript](lg-iptv/) · [Projeto completo em ZIP](https://github.com/monscriser/LUMAPROJECT/archive/refs/heads/main.zip)
 
----
+![Horizonte com a última série assistida, temporada, episódio e botão Continuar](docs/temas/horizonte.jpg)
 
-## Novidades do MonsLuma 0.4.6
+## Oito temas para a tela inicial
 
-- **Brilho** agora inclui o Modo Cinema. Com o brilho em Desligado, pressione OK uma vez para ativar. O horário local da TV determina o nível. Das 6h às 19h, o brilho fica normal. Às 19h começa o Noturno 1 e às 23h o Noturno 2. Pressione OK novamente para voltar aos níveis manuais. Segure o botão vermelho por 3 segundos para restaurar o brilho.
-- **Estação** mantém a dock visível no menu rápido e em Ajustes. O controle continua navegando nas opções do menu.
-- **Inicialização** prioriza a primeira tela, adia o carregamento do catálogo e evita decodificar o papel de parede inteiro uma segunda vez quando há uma miniatura.
-- **Banners** usam até oito espaços em disco e reutilizam até 32 resultados de busca de imagens por 30 minutos. Pulso, Florada e Brasa passam a preparar a próxima imagem como o Coral quando há uma chave TMDB configurada. O título e o link mudam junto com a imagem.
-- **LG-IPTV** segue na versão 1.0.35. Quem já usa essa versão só precisa atualizar o launcher.
+Abra **Ajustes → Configurações do launcher → Temas**. Use as setas para escolher e pressione **OK**. Selecione uma imagem abaixo para ampliá-la.
 
-## Temas e navegação
+| Geada | Maré |
+| --- | --- |
+| [![Geada — Relógio central, dock flutuante e atalhos à direita.](docs/home.png)](docs/home.png) | [![Maré — Saudação, clima e conteúdo em destaque acima da dock.](docs/temas/mare.jpg)](docs/temas/mare.jpg) |
+| Relógio central, dock flutuante e atalhos à direita. | Saudação, clima e conteúdo em destaque acima da dock. |
 
-Em **Ajustes → Temas**, escolha Geada, Maré, Estação, Horizonte, Pulso, Florada, Brasa ou Coral.
+| Estação | Horizonte |
+| --- | --- |
+| [![Estação — Categorias à esquerda e uma dock que se adapta aos apps.](docs/temas/estacao.jpg)](docs/temas/estacao.jpg) | [![Horizonte — A última série ocupa a tela. Use **Continuar** para retomar o episódio.](docs/temas/horizonte.jpg)](docs/temas/horizonte.jpg) |
+| Categorias à esquerda e uma dock que se adapta aos apps. | A última série ocupa a tela. Use **Continuar** para retomar o episódio. |
 
-- Geada, Maré e Estação ajustam a dock conforme os apps disponíveis. Use as setas e OK para acessar brilho, recentes e favoritos. Os atalhos do controle continuam disponíveis.
-- Horizonte usa a última série assistida no LG-IPTV como destaque quando há imagem disponível.
-- Pulso, Florada, Brasa e Coral exibem destaques da semana com acesso ao player. No Coral, a troca aguarda o banner horizontal e o texto de Ajustes fica visível. O botão Ao vivo abre a lista de canais.
+| Pulso | Florada |
+| --- | --- |
+| [![Pulso — Atalhos coloridos para animes, doramas, séries, filmes e novidades.](docs/temas/pulso.jpg)](docs/temas/pulso.jpg) | [![Florada — O destaque da semana fica logo acima dos apps e atalhos.](docs/temas/florada.jpg)](docs/temas/florada.jpg) |
+| Atalhos coloridos para animes, doramas, séries, filmes e novidades. | O destaque da semana fica logo acima dos apps e atalhos. |
 
-## LG-IPTV 1.0.35
+| Brasa | Coral |
+| --- | --- |
+| [![Brasa — A fileira **Continue assistindo** reúne os títulos recentes.](docs/temas/brasa.jpg)](docs/temas/brasa.jpg) | [![Coral — O menu lateral deixa espaço para o banner e as recomendações.](docs/temas/coral.jpg)](docs/temas/coral.jpg) |
+| A fileira **Continue assistindo** reúne os títulos recentes. | O menu lateral deixa espaço para o banner e as recomendações. |
 
-- Volte ao episódio anterior ou avance pelo player. Ao sair com Voltar, o player grava o progresso.
-- Navegue pelas temporadas em ordem com as setas. A versão inclui correções nas capas, na sincronização do catálogo e no botão Pular abertura. Os intervalos dependem dos dados disponíveis para cada episódio.
-- Os dois aplicativos consultam este repositório para buscar atualizações.
 
-Instale os dois IPKs para usar a integração completa. Configure sua fonte de conteúdo no player e o acesso ao TMDB no launcher. Os pacotes não incluem uma assinatura de IPTV.
+No Geada, Maré e Estação, a dock cresce ou diminui conforme os aplicativos disponíveis. Use as setas e **OK** para acessar Brilho, Recentes, Favoritos e Soneca. Os atalhos do controle continuam funcionando.
 
-[Documentação do player](lg-iptv/readme.md)
+## Funções pelo controle remoto
 
-## Capturas históricas de versões anteriores
+| Seletor de temas | Ajustes no Estação |
+| --- | --- |
+| [![Seletor de temas — Escolha entre os oito temas. A opção em uso recebe a marca **Ativo**.](docs/temas/temas.jpg)](docs/temas/temas.jpg) | [![Ajustes no Estação — A dock permanece visível enquanto as setas navegam pelas configurações.](docs/settings.png)](docs/settings.png) |
+| Escolha entre os oito temas. A opção em uso recebe a marca **Ativo**. | A dock permanece visível enquanto as setas navegam pelas configurações. |
 
-### Home com Cor Adaptativa por Região (webOS 5 — wallpaper claro / neve)
-![Home webOS 5 com cor adaptativa](docs/screenshots/01-home.png)
+| Brilho no Modo Cinema | Ao vivo no Coral |
+| --- | --- |
+| [![Brilho no Modo Cinema — O nome do modo aparece ao selecionar o ícone de sol.](docs/temas/cinema.jpg)](docs/temas/cinema.jpg) | [![Ao vivo no Coral — Selecione **Ao vivo** e pressione **OK** para abrir os canais no LG-IPTV.](docs/temas/aovivo.jpg)](docs/temas/aovivo.jpg) |
+| O nome do modo aparece ao selecionar o ícone de sol. | Selecione **Ao vivo** e pressione **OK** para abrir os canais no LG-IPTV. |
 
-### Home com Cor Adaptativa Mista (webOS 25 — céu escuro + nuvem clara)
-![Home webOS 25](docs/screenshots/01b-home-webos25.png)
+*Capturas do MonsLuma 0.4.6 em 1920 × 1080, feitas com o renderizador nativo e dados de demonstração. O catálogo, o histórico e o clima variam conforme a configuração da TV.*
 
-### Wallpapers Estáticos Online · Recentes (Botão Azul) · Favoritos (Botão Verde)
-| Wallpapers Online | Recentes (Azul) | Favoritos (Verde) |
-|---|---|---|
-| ![Wallpapers Online](docs/screenshots/09-wallpapers-online.png) | ![Recentes](docs/screenshots/02-blue-recentes.png) | ![Favoritos](docs/screenshots/03-favorites-overlay.png) |
+## O que mudou na versão 0.4.6
 
-### Pular Abertura Multi-API no LG-IPTV
-| Botão Pular Abertura | Pós-Pulo | Menu Pulos (Manual) |
-|---|---|---|
-| ![Pular Abertura](docs/screenshots/06-iptv-skip-pill.png) | ![Pós-Pulo](docs/screenshots/07-iptv-after-skip.png) | ![Menu Pulos](docs/screenshots/08-iptv-pulos-menu.png) |
+### Brilho por horário
 
----
+Na tela inicial, selecione **Brilho** e pressione **OK** até aparecer **Cinema**. O ajuste acompanha o relógio da TV. Pressione OK novamente para passar aos níveis manuais. Para restaurar o brilho, segure o botão vermelho por três segundos.
+
+| Horário local | Nível automático |
+| --- | --- |
+| 6h às 19h | Normal |
+| 19h às 23h | Noturno 1 |
+| 23h às 6h | Noturno 2 |
+
+### Inicialização e cache
+
+O launcher prioriza a primeira tela antes de carregar o catálogo. Quando há uma miniatura disponível, ele usa essa imagem para calcular o contraste do texto sem decodificar novamente o fundo inteiro.
+
+O cache guarda até **oito banners** em disco e reaproveita até **32 resultados de busca** por 30 minutos. Com o TMDB configurado, Pulso, Florada, Brasa e Coral preparam o próximo banner enquanto o atual está na tela. A imagem, o título e o destino do botão mudam juntos.
+
+## Integração com o LG-IPTV 1.0.35
+
+- **Séries** — navegue pelas temporadas em ordem e use os botões de episódio anterior e próximo no player.
+- **Progresso** — ao sair com Voltar, o player salva onde você parou. O Horizonte mostra a última série para retomar a reprodução.
+- **Pular abertura** — use o botão quando houver marcações para o episódio. Também é possível ajustar os intervalos no menu Pulos.
+
+O MonsLuma é um launcher nativo para TVs LG webOS com root. Para usar a integração completa, instale os dois IPKs, configure a fonte de conteúdo no player e o acesso ao TMDB no launcher. Quem já usa o LG-IPTV 1.0.35 pode atualizar apenas o MonsLuma. Os pacotes não incluem assinatura ou credenciais de IPTV.
+
+[Documentação do LG-IPTV](lg-iptv/readme.md) · [Guia de desenvolvimento do MonsLuma](development.md)
 
 ## Créditos aos Projetos Originais
 
