@@ -1,106 +1,144 @@
-# MonsLuma e LG-IPTV para LG webOS
+# MONSLUMA + LGIPTV
 
-O **MonsLuma** substitui a tela inicial da TV e reúne apps, filmes, séries e canais ao vivo. Com o **LG-IPTV**, você pode abrir um destaque direto no player ou continuar a última série pelo controle remoto.
+<!-- MonsLuma 0.4.8 · LGIPTV 1.1.6 -->
 
-[Baixar MonsLuma 0.4.7](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.7/com.monsluma_0.4.7_arm.ipk) · [Baixar LGIPTV 1.1.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.7/com.sharktie.iptv_1.1.6_arm.ipk) · [Notas da versão e hashes](https://github.com/monscriser/LUMAPROJECT/releases/tag/v0.4.7)
+**English** · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)
 
-**Código-fonte** · [MonsLuma em Rust e SDL2](src/) · [LGIPTV em Rust](lgiptv-rust/) · [LG-IPTV web, versão anterior](lg-iptv/) · [Projeto completo em ZIP](https://github.com/monscriser/LUMAPROJECT/archive/refs/heads/main.zip)
+### A new home screen and a native IPTV player for LG webOS TVs
 
-![Horizonte com a última série assistida, temporada, episódio e botão Continuar](docs/temas/horizonte.jpg)
+**MonsLuma** replaces the home screen of rooted LG TVs with eight themes, recommendations and your last series one press away. **LGIPTV** is the matching player, now rewritten as a native app in Rust. They work together or separately.
 
-## Oito temas para a tela inicial
+> **Version 0.4.8** brings **LGIPTV 1.1.6 in Rust**, launcher support for its favorites, covers that no longer come up blank, a weekly releases tab that recovers after a cold boot, and a wallpaper fix for new installations.
+>
+> No channels, playlists or accounts are included: you need your own IPTV service.
 
-Abra **Ajustes → Configurações do launcher → Temas**. Use as setas para escolher e pressione **OK**. Selecione uma imagem abaixo para ampliá-la.
+[Download MonsLuma 0.4.8](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8/com.monsluma_0.4.8_arm.ipk) · [Download LGIPTV 1.1.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8/com.sharktie.iptv_1.1.6_arm.ipk) · [Release notes](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Report an issue](https://github.com/monscriser/LUMAPROJECT/issues)
 
-| Geada | Maré |
+<p align="center">
+  <img src="docs/temas/horizonte.jpg" width="49%" alt="MonsLuma Horizonte theme with the last series and Continue button">
+  <img src="docs/lgiptv/inicio.jpg" width="49%" alt="LGIPTV Home with Continue watching">
+</p>
+<p align="center">
+  <img src="docs/temas/brasa.jpg" width="49%" alt="MonsLuma Brasa theme">
+  <img src="docs/lgiptv/aovivo.jpg" width="49%" alt="LGIPTV Live TV with favorites and what is on now">
+</p>
+<p align="center"><sub>MonsLuma, Horizonte theme · LGIPTV Home · Brasa theme · LGIPTV Live TV.<br>Real app screens rendered on a PC at 1920×1080 with demo data. Theme screens were captured on 0.4.6. The apps are shown in Portuguese.</sub></p>
+
+## Quick overview
+
+| Feature | Details |
 | --- | --- |
-| [![Geada — Relógio central, dock flutuante e atalhos à direita.](docs/home.png)](docs/home.png) | [![Maré — Saudação, clima e conteúdo em destaque acima da dock.](docs/temas/mare.jpg)](docs/temas/mare.jpg) |
-| Relógio central, dock flutuante e atalhos à direita. | Saudação, clima e conteúdo em destaque acima da dock. |
+| Launcher | Eight themes, app dock, weather, universal search, sleep timer |
+| Continue watching | The last series and episode straight from the home screen |
+| Weekly releases | New movies, series and anime found in your own catalog |
+| Brightness | Manual levels or Cinema mode, which follows the clock |
+| Player | Movies, series, live TV, guide, multiview, replay and Xtream or M3U sources |
+| Setup | QR Code: fill in your list on the phone, over the local network |
+| Skip intro | Community markers, plus it learns the range you set |
+| Sync | Optional, with your own MonsServer |
+| Tested on | webOS 5.6 and webOS 10.3 |
+| Content | Not included |
 
-| Estação | Horizonte |
+## Eight themes
+
+Open **Settings → Launcher settings → Themes**, choose with the arrows and press **OK**.
+
+| **Geada** | **Maré** |
 | --- | --- |
-| [![Estação — Categorias à esquerda e uma dock que se adapta aos apps.](docs/temas/estacao.jpg)](docs/temas/estacao.jpg) | [![Horizonte — A última série ocupa a tela. Use **Continuar** para retomar o episódio.](docs/temas/horizonte.jpg)](docs/temas/horizonte.jpg) |
-| Categorias à esquerda e uma dock que se adapta aos apps. | A última série ocupa a tela. Use **Continuar** para retomar o episódio. |
+| [![Geada](docs/home.png)](docs/home.png) | [![Maré](docs/temas/mare.jpg)](docs/temas/mare.jpg) |
+| Central clock and floating dock | Greeting, weather and highlights |
+| **Estação** | **Horizonte** |
+| [![Estação](docs/temas/estacao.jpg)](docs/temas/estacao.jpg) | [![Horizonte](docs/temas/horizonte.jpg)](docs/temas/horizonte.jpg) |
+| Categories on the left, adaptive dock | The last series fills the screen |
+| **Pulso** | **Florada** |
+| [![Pulso](docs/temas/pulso.jpg)](docs/temas/pulso.jpg) | [![Florada](docs/temas/florada.jpg)](docs/temas/florada.jpg) |
+| Colorful category shortcuts | Weekly highlight above your apps |
+| **Brasa** | **Coral** |
+| [![Brasa](docs/temas/brasa.jpg)](docs/temas/brasa.jpg) | [![Coral](docs/temas/coral.jpg)](docs/temas/coral.jpg) |
+| Movie banner and Continue watching | Sidebar with live TV shortcut |
 
-| Pulso | Florada |
+## LGIPTV: the player
+
+<p align="center">
+  <img src="docs/lgiptv/filmes.jpg" width="49%" alt="LGIPTV">
+  <img src="docs/lgiptv/episodios.jpg" width="49%" alt="LGIPTV">
+</p>
+<p align="center">
+  <img src="docs/lgiptv/guia.jpg" width="100%" alt="LGIPTV">
+</p>
+<p align="center">
+  <img src="docs/lgiptv/busca.jpg" width="49%" alt="LGIPTV">
+  <img src="docs/lgiptv/ajustes.jpg" width="49%" alt="LGIPTV">
+</p>
+<p align="center"><sub>Movies · Episodes · Guide · Search · Phone setup. In the guide, the empty box plays the channel on the TV.</sub></p>
+
+- **Home** resumes what you were watching and shows how much is left.
+- **Live TV** has favorites, categories, guide, replay when the provider offers it, and up to four channels on screen. The TV may play only one video at a time.
+- **Search** ignores accents and shows movies and series together.
+- **A channel that drops** is reopened in the player, the guide and multiview.
+- **Color buttons:** green for audio, yellow for subtitles, blue for skips, red for speed.
+
+## Performance
+
+Time from a key press to the finished frame. Same key sequence on an LG 55UN7100PSA with webOS 5.6.2.
+
+| Screen | Web version | Rust | Slowest 5%: web → Rust |
+| --- | --- | --- | --- |
+| Home | 24 ms | **8 ms** | 42 → 11 ms |
+| Movies | 26 ms | **6 ms** | 151 → 8 ms |
+
+The first screen appears in 0.5 to 0.7 s. In a 30-minute test, memory stayed between 27 and 29 MB. The Movies grid measured had few titles. [Full measurements (Portuguese)](lgiptv-rust/docs/PARIDADE.md).
+
+## Installation
+
+1. Use a rooted LG TV with [Homebrew Channel](https://www.webosbrew.org/). MonsLuma needs root.
+2. Download the two IPKs above.
+3. Install them with [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop).
+4. In LGIPTV, open **Settings** and scan the QR Code to enter your list.
+5. For recommendations, enter your TMDB key in the launcher settings.
+
+> **Coming from the web version?** The Rust app uses the same ID and replaces it. Your list, favorites and progress are not carried over automatically. [Import them first (guide in Portuguese)](lgiptv-rust/docs/MIGRACAO.md) or set the app up again. The previous web version is still available in the release.
+
+<details>
+<summary><b>Cinema mode</b></summary>
+
+Select **Brightness** and press **OK** until **Cinema** appears. Hold the red button for three seconds to restore the brightness.
+
+| Local time | Level |
 | --- | --- |
-| [![Pulso — Atalhos coloridos para animes, doramas, séries, filmes e novidades.](docs/temas/pulso.jpg)](docs/temas/pulso.jpg) | [![Florada — O destaque da semana fica logo acima dos apps e atalhos.](docs/temas/florada.jpg)](docs/temas/florada.jpg) |
-| Atalhos coloridos para animes, doramas, séries, filmes e novidades. | O destaque da semana fica logo acima dos apps e atalhos. |
+| 06:00–19:00 | Normal |
+| 19:00–23:00 | Night 1 |
+| 23:00–06:00 | Night 2 |
+</details>
 
-| Brasa | Coral |
-| --- | --- |
-| [![Brasa — A fileira **Continue assistindo** reúne os títulos recentes.](docs/temas/brasa.jpg)](docs/temas/brasa.jpg) | [![Coral — O menu lateral deixa espaço para o banner e as recomendações.](docs/temas/coral.jpg)](docs/temas/coral.jpg) |
-| A fileira **Continue assistindo** reúne os títulos recentes. | O menu lateral deixa espaço para o banner e as recomendações. |
+## What's new
 
+```
+0.3.0 ── adaptive color · sleep timer · favorites and wallpapers
+0.3.1 ── skip intro from several sources · Continue watching
+0.4.5 ── eight themes
+0.4.6 ── Cinema mode · banner cache · Estação dock
+0.4.7 ── LGIPTV in Rust · new favorites · covers · weekly releases after boot
+0.4.8 ── chosen wallpaper kept on new installations
+```
 
-No Geada, Maré e Estação, a dock cresce ou diminui conforme os aplicativos disponíveis. Use as setas e **OK** para acessar Brilho, Recentes, Favoritos e Soneca. Os atalhos do controle continuam funcionando.
+## Known limits
 
-## Funções pelo controle remoto
+- 4K/HDR video, subtitles and audio track switching in LGIPTV have not been checked on a TV yet.
+- On webOS 5, the TV plays one video at a time in multiview.
+- LGIPTV is only in Portuguese for now.
 
-| Seletor de temas | Ajustes no Estação |
-| --- | --- |
-| [![Seletor de temas — Escolha entre os oito temas. A opção em uso recebe a marca **Ativo**.](docs/temas/temas.jpg)](docs/temas/temas.jpg) | [![Ajustes no Estação — A dock permanece visível enquanto as setas navegam pelas configurações.](docs/settings.png)](docs/settings.png) |
-| Escolha entre os oito temas. A opção em uso recebe a marca **Ativo**. | A dock permanece visível enquanto as setas navegam pelas configurações. |
+## Source code
 
-| Brilho no Modo Cinema | Ao vivo no Coral |
-| --- | --- |
-| [![Brilho no Modo Cinema — O nome do modo aparece ao selecionar o ícone de sol.](docs/temas/cinema.jpg)](docs/temas/cinema.jpg) | [![Ao vivo no Coral — Selecione **Ao vivo** e pressione **OK** para abrir os canais no LG-IPTV.](docs/temas/aovivo.jpg)](docs/temas/aovivo.jpg) |
-| O nome do modo aparece ao selecionar o ícone de sol. | Selecione **Ao vivo** e pressione **OK** para abrir os canais no LG-IPTV. |
+[MonsLuma, Rust and SDL2](src/) · [LGIPTV, Rust](lgiptv-rust/) · [Previous LG-IPTV, web](lg-iptv/) · [Development guide](development.md)
 
-*Capturas do MonsLuma 0.4.6 em 1920 × 1080, feitas com o renderizador nativo e dados de demonstração. O catálogo, o histórico e o clima variam conforme a configuração da TV.*
+## Credits
 
-## O que mudou na versão 0.4.7
-
-- **Favoritos** — o launcher lê os favoritos do novo LGIPTV em Rust. A versão web continua funcionando.
-- **Capas** — quando o TMDB não tem o título, "Continue assistindo" mostra a capa enviada pelo servidor de IPTV. Se a rede falhar, tenta de novo em 15 segundos.
-- **Novidades da Semana** — a aba não fica mais vazia quando a TV acaba de ligar e a internet ou o relógio ainda não estão prontos.
-- **Brasa, Maré e Estação** — correções no destaque das abas, no retorno ao Início e na dock dos ajustes.
-- **Busca** — navegação pelo controle corrigida em todos os temas.
-
-## LGIPTV 1.1.6, agora em Rust
-
-O player foi reescrito como app nativo, com o mesmo visual. Em uma TV com webOS 5, a tela Início responde ao controle em 8 ms, contra 24 ms na versão web, e Filmes em 6 ms, contra 26 ms ([medições](lgiptv-rust/docs/PARIDADE.md)).
-
-- Configuração da lista pelo celular com QR Code.
-- Banners dos canais ao vivo em qualidade maior e busca que ignora acentos.
-- Canal que cai é reaberto no player, no guia e na multitela.
-- **Pular abertura** aprende o trecho que você ajustar.
-
-Quem vem da versão web precisa [importar os dados](lgiptv-rust/docs/MIGRACAO.md) antes de instalar ou configurar a lista de novo.
-
-## O que chegou na versão 0.4.6
-
-### Brilho por horário
-
-Na tela inicial, selecione **Brilho** e pressione **OK** até aparecer **Cinema**. O ajuste acompanha o relógio da TV. Pressione OK novamente para passar aos níveis manuais. Para restaurar o brilho, segure o botão vermelho por três segundos.
-
-| Horário local | Nível automático |
-| --- | --- |
-| 6h às 19h | Normal |
-| 19h às 23h | Noturno 1 |
-| 23h às 6h | Noturno 2 |
-
-### Inicialização e cache
-
-O launcher prioriza a primeira tela antes de carregar o catálogo. Quando há uma miniatura disponível, ele usa essa imagem para calcular o contraste do texto sem decodificar novamente o fundo inteiro.
-
-O cache guarda até **oito banners** em disco e reaproveita até **32 resultados de busca** por 30 minutos. Com o TMDB configurado, Pulso, Florada, Brasa e Coral preparam o próximo banner enquanto o atual está na tela. A imagem, o título e o destino do botão mudam juntos.
-
-## Integração com o LGIPTV
-
-- **Séries** — navegue pelas temporadas em ordem e use os botões de episódio anterior e próximo no player.
-- **Progresso** — ao sair com Voltar, o player salva onde você parou. O Horizonte mostra a última série para retomar a reprodução.
-- **Pular abertura** — use o botão quando houver marcações para o episódio. Também é possível ajustar os intervalos no menu Pulos.
-
-O MonsLuma é um launcher nativo para TVs LG webOS com root. Para usar a integração completa, instale os dois IPKs, configure a fonte de conteúdo no player e o acesso ao TMDB no launcher. O MonsLuma 0.4.7 funciona com o LGIPTV em Rust e com a versão web. Os pacotes não incluem assinatura ou credenciais de IPTV.
-
-[Documentação do LGIPTV](lgiptv-rust/README.md) · [Guia de desenvolvimento do MonsLuma](development.md)
-
-## Créditos aos Projetos Originais
-
-- [ecklf/lg-luma](https://github.com/ecklf/lg-luma) — Base original do launcher nativo Luma
-- [sharktie/lg-iptv](https://github.com/sharktie/lg-iptv) — Base do player IPTV para webOS
-- [webOS Homebrew Channel](https://www.webosbrew.org/) — Ecossistema homebrew webOS
+- [ecklf/lg-luma](https://github.com/ecklf/lg-luma) — Original base of the native Luma launcher
+- [sharktie/lg-iptv](https://github.com/sharktie/lg-iptv) — Base of the IPTV player for webOS
+- [webOS Homebrew Channel](https://www.webosbrew.org/) — webOS homebrew ecosystem
 - [TMDB](https://developer.themoviedb.org/) · [simple-justwatch-js](https://github.com/anthonyfranc/simple-justwatch-js) · [JustWatchAPI](https://github.com/kulboyIT/JustWatchAPI)
 - [Wallhaven](https://wallhaven.cc/help/api) · [Bing-Wallpaper-Archive](https://github.com/npanuhin/Bing-Wallpaper-Archive) · [macOS-Wallpapers](https://github.com/LAYTAT/macOS-Wallpapers) · [GNOME Backgrounds](https://github.com/GNOME/gnome-backgrounds)
 - [IntroDB](https://api.introdb.app/) · [SkipDB](https://github.com/SkipDB-TV/skipdb) · [TheIntroDB](https://theintrodb.org/) · [AniSkip](https://github.com/aniskip/aniskip-api) · [Open Anime Timestamps](https://github.com/jonbarrow/open-anime-timestamps) · [JumpSkip](https://github.com/JumpSkip/mpv-jumpskip) · [Open Skip Database](https://github.com/The-Open-Skip-Database/db)
+
+Unofficial project, not affiliated with LG or the services shown. Names and logos belong to their owners.

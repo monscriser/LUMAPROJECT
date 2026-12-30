@@ -169,7 +169,12 @@ pub fn load(path: &Path) -> Result<Preferences, String> {
             preferences.sanitize();
             Ok(preferences)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Preferences::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Pick the starting theme now: a saved empty theme resets the wallpaper on reopen.
+            let mut preferences = Preferences::default();
+            preferences.sanitize();
+            Ok(preferences)
+        }
         Err(e) => Err(format!("Preferences could not be read: {e}")),
     }
 }
@@ -311,6 +316,20 @@ mod tests {
                 tv_path_in(candidates, &fixture.legacy(), unsafe { libc::geteuid() }).unwrap();
             assert_eq!(normal, selected);
         }
+    }
+
+    #[test]
+    fn first_run_keeps_a_wallpaper_chosen_before_any_theme() {
+        let fixture = Fixture::new();
+        let path = fixture.legacy();
+        let mut preferences = load(&path).unwrap();
+        preferences.background = "custom-00000000000000000000000000000001".into();
+        preferences.wallpaper_cycle = true;
+        save(&path, &preferences).unwrap();
+        let reopened = load(&path).unwrap();
+        assert_eq!(reopened.background, preferences.background);
+        assert!(reopened.wallpaper_cycle);
+        assert_eq!(reopened.home_theme, "geada");
     }
 
     #[test]
