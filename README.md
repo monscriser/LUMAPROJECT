@@ -2,9 +2,9 @@
 
 O **MonsLuma** substitui a tela inicial da TV e reúne apps, filmes, séries e canais ao vivo. Com o **LG-IPTV**, você pode abrir um destaque direto no player ou continuar a última série pelo controle remoto.
 
-[Baixar MonsLuma 0.4.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.6/com.monsluma_0.4.6_arm.ipk) · [Baixar LG-IPTV 1.0.35](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.6/com.sharktie.iptv_custom_1.0.35_all.ipk) · [Notas da versão e hashes](https://github.com/monscriser/LUMAPROJECT/releases/tag/v0.4.6)
+[Baixar MonsLuma 0.4.7](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.7/com.monsluma_0.4.7_arm.ipk) · [Baixar LGIPTV 1.1.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.7/com.sharktie.iptv_1.1.6_arm.ipk) · [Notas da versão e hashes](https://github.com/monscriser/LUMAPROJECT/releases/tag/v0.4.7)
 
-**Código-fonte** · [MonsLuma em Rust e SDL2](src/) · [LG-IPTV em HTML, CSS e JavaScript](lg-iptv/) · [Projeto completo em ZIP](https://github.com/monscriser/LUMAPROJECT/archive/refs/heads/main.zip)
+**Código-fonte** · [MonsLuma em Rust e SDL2](src/) · [LGIPTV em Rust](lgiptv-rust/) · [LG-IPTV web, versão anterior](lg-iptv/) · [Projeto completo em ZIP](https://github.com/monscriser/LUMAPROJECT/archive/refs/heads/main.zip)
 
 ![Horizonte com a última série assistida, temporada, episódio e botão Continuar](docs/temas/horizonte.jpg)
 
@@ -49,7 +49,26 @@ No Geada, Maré e Estação, a dock cresce ou diminui conforme os aplicativos di
 
 *Capturas do MonsLuma 0.4.6 em 1920 × 1080, feitas com o renderizador nativo e dados de demonstração. O catálogo, o histórico e o clima variam conforme a configuração da TV.*
 
-## O que mudou na versão 0.4.6
+## O que mudou na versão 0.4.7
+
+- **Favoritos** — o launcher lê os favoritos do novo LGIPTV em Rust. A versão web continua funcionando.
+- **Capas** — quando o TMDB não tem o título, "Continue assistindo" mostra a capa enviada pelo servidor de IPTV. Se a rede falhar, tenta de novo em 15 segundos.
+- **Novidades da Semana** — a aba não fica mais vazia quando a TV acaba de ligar e a internet ou o relógio ainda não estão prontos.
+- **Brasa, Maré e Estação** — correções no destaque das abas, no retorno ao Início e na dock dos ajustes.
+- **Busca** — navegação pelo controle corrigida em todos os temas.
+
+## LGIPTV 1.1.6, agora em Rust
+
+O player foi reescrito como app nativo, com o mesmo visual. Em uma TV com webOS 5, a tela Início responde ao controle em 8 ms, contra 24 ms na versão web, e Filmes em 6 ms, contra 26 ms ([medições](lgiptv-rust/docs/PARIDADE.md)).
+
+- Configuração da lista pelo celular com QR Code.
+- Banners dos canais ao vivo em qualidade maior e busca que ignora acentos.
+- Canal que cai é reaberto no player, no guia e na multitela.
+- **Pular abertura** aprende o trecho que você ajustar.
+
+Quem vem da versão web precisa [importar os dados](lgiptv-rust/docs/MIGRACAO.md) antes de instalar ou configurar a lista de novo.
+
+## O que chegou na versão 0.4.6
 
 ### Brilho por horário
 
@@ -67,15 +86,15 @@ O launcher prioriza a primeira tela antes de carregar o catálogo. Quando há um
 
 O cache guarda até **oito banners** em disco e reaproveita até **32 resultados de busca** por 30 minutos. Com o TMDB configurado, Pulso, Florada, Brasa e Coral preparam o próximo banner enquanto o atual está na tela. A imagem, o título e o destino do botão mudam juntos.
 
-## Integração com o LG-IPTV 1.0.35
+## Integração com o LGIPTV
 
 - **Séries** — navegue pelas temporadas em ordem e use os botões de episódio anterior e próximo no player.
 - **Progresso** — ao sair com Voltar, o player salva onde você parou. O Horizonte mostra a última série para retomar a reprodução.
 - **Pular abertura** — use o botão quando houver marcações para o episódio. Também é possível ajustar os intervalos no menu Pulos.
 
-O MonsLuma é um launcher nativo para TVs LG webOS com root. Para usar a integração completa, instale os dois IPKs, configure a fonte de conteúdo no player e o acesso ao TMDB no launcher. Quem já usa o LG-IPTV 1.0.35 pode atualizar apenas o MonsLuma. Os pacotes não incluem assinatura ou credenciais de IPTV.
+O MonsLuma é um launcher nativo para TVs LG webOS com root. Para usar a integração completa, instale os dois IPKs, configure a fonte de conteúdo no player e o acesso ao TMDB no launcher. O MonsLuma 0.4.7 funciona com o LGIPTV em Rust e com a versão web. Os pacotes não incluem assinatura ou credenciais de IPTV.
 
-[Documentação do LG-IPTV](lg-iptv/readme.md) · [Guia de desenvolvimento do MonsLuma](development.md)
+[Documentação do LGIPTV](lgiptv-rust/README.md) · [Guia de desenvolvimento do MonsLuma](development.md)
 
 ## Créditos aos Projetos Originais
 

@@ -1,6 +1,6 @@
 [package]
 name = "monsluma"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -10,6 +10,7 @@ description = "A remote-first native webOS launcher based on Luma, with TMDB rec
 
 [workspace]
 members = ["vector-geometry", "tools/vector-assets", "tv-helper"]
+exclude = ["lgiptv-rust"]
 resolver = "3"
 
 [features]

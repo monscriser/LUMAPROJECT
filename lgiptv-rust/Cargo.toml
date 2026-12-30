@@ -1,0 +1,44 @@
+[package]
+name = "lgiptv"
+version = "1.1.6"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "LGIPTV Sessão nativo para TVs LG webOS"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "lgiptv"
+path = "src/main.rs"
+
+[features]
+default = []
+webos = []
+
+[dependencies]
+sdl2 = { version = "0.38", features = ["use-pkgconfig"] }
+gl = "0.14"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# ring em vez de aws-lc: não exige cmake na compilação para a TV.
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+qrcodegen = "1.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+fontdue = "0.9"
+unicode-normalization = "0.1"
+flate2 = "1"
+libc = "0.2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

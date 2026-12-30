@@ -1,6 +1,6 @@
 {
   "name": "monsluma",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "private": true,
   "description": "A remote-first native webOS launcher based on Luma, with TMDB recommendations, Anime section, and IPTV integration.",
   "license": "MIT",

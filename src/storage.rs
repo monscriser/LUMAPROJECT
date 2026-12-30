@@ -287,6 +287,7 @@ mod tests {
             let candidates = fixture.candidates();
             let existing = &candidates[index];
             let preferences = Preferences {
+                home_theme: "geada".into(),
                 background: "custom-00000000000000000000000000000001".into(),
                 favorites: Some(vec!["youtube.leanback.v4".into()]),
                 ..Preferences::default()
@@ -369,6 +370,7 @@ mod tests {
         save(
             &fixture.legacy(),
             &Preferences {
+                home_theme: "geada".into(),
                 background: "custom-00000000000000000000000000000001".into(),
                 ..Preferences::default()
             },

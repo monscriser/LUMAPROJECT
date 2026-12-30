@@ -1,0 +1,6 @@
+/target
+/build
+/dados
+*.ipk
+config/*.json
+!config/exemplo.json
