@@ -114,7 +114,7 @@ fn cinema_home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateT
         ["Anime", "K-Dramas", "Series", "Movies", "New"]
     };
     let side = [
-        (Target::UniversalSearch, "search", lang.t("search")),
+        (Target::UniversalSearch, "search", ""),
         (Target::HomeRecents, "clock", lang.t("tabRecents")),
         (Target::HomeFavorites, "heart", lang.t("tmdbFavoritesTitle")),
         (
@@ -464,7 +464,7 @@ fn cinema_home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateT
                 fg,
                 true,
             );
-        } else if pulso && on {
+        } else if pulso && on && !title.is_empty() {
             out.shape(Rect::new(129., rect.y, 254., 70.), 23., ink);
             out.text(
                 title,

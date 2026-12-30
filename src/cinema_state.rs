@@ -64,7 +64,9 @@ impl State {
         item: &crate::iptv_search::IptvRecent,
     ) -> impl Iterator<Item = String> {
         [
-            self.recent_art[i].key.clone(),
+            i.checked_sub(self.recent_art_start)
+                .and_then(|j| self.recent_art.get(j))
+                .and_then(|a| a.key.clone()),
             item.icon.as_deref().and_then(crate::tmdb_images::key),
             self.matched_recent(item).and_then(|r| r.poster_key.clone()),
             item.icon
@@ -110,10 +112,21 @@ impl State {
         if foreground
             && webos
             && self.page == Page::Home
-            && self.preferences.home_theme == "brasa"
-            && !self.cinema_browse
+            && ((self.preferences.home_theme == "brasa" && !self.cinema_browse)
+                || self.history_open())
         {
-            for (i, r) in self.iptv_recent_rows().iter().take(5).enumerate() {
+            let start = self.history_start();
+            if self.recent_art_start != start {
+                self.recent_art_start = start;
+                self.recent_art = Default::default();
+            }
+            for (i, r) in self
+                .iptv_recent_rows()
+                .iter()
+                .skip(start)
+                .take(5)
+                .enumerate()
+            {
                 let kind = if r.episode.is_some() {
                     "episode-card"
                 } else {

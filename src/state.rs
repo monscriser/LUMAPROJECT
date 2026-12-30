@@ -178,6 +178,11 @@ pub enum Target {
     TmdbEpisode(usize),
     /// A favourite in the favourites overlay: its kind's index (0 Anime, 1 Movies, 2 Series), then its slot.
     FavoriteCard(usize, usize),
+    LibraryFilter(usize),
+    LibraryDetails,
+    LibraryRemove,
+    LibraryClose,
+    HistoryPlay,
     /// The play button on the movie detail banner.
     TmdbMoviePlay,
     Sidebar(usize),
@@ -643,6 +648,7 @@ pub const KEYS: [&str; 40] = [
 
 pub struct State {
     pub weekly: crate::cinema::Rotation,
+    pub recent_art_start: usize,
     pub recent_art: [crate::cinema::Artwork; 5],
     pub cinema_art: crate::cinema::Artwork,
     pub cinema_browse: bool,
@@ -684,6 +690,9 @@ pub struct State {
     pub tmdb_detail_season: Option<usize>,
     /// A favourite opened from the favourites overlay: the overlay's restore target and the favourite's
     /// focus, so Back from its detail reopens the overlay on that card.
+    pub library_filter: usize,
+    pub library_index: usize,
+    pub history_index: usize,
     pub favorite_return: Option<(Target, Target)>,
     /// Counter for generating unique TMDB request IDs.
     tmdb_request_counter: u64,
@@ -821,6 +830,7 @@ impl State {
             tmdb_rotated_at: Instant::now(),
             tmdb_home_cache: None,
             weekly: Default::default(),
+            recent_art_start: 0,
             recent_art: Default::default(),
             cinema_art: Default::default(),
             cinema_browse: false,
@@ -835,6 +845,9 @@ impl State {
             tmdb_movie_card: None,
             tmdb_detail_loading: false,
             tmdb_detail_season: None,
+            library_filter: 0,
+            library_index: 0,
+            history_index: 0,
             favorite_return: None,
             tmdb_request_counter: 0,
             iptv_search_service: crate::iptv_search::IptvSearchService::new(),
@@ -1289,89 +1302,19 @@ impl State {
             _ => None,
         };
         match card {
-            Some(card) => self.toggle_favorite(&card),
+            Some(card) => {
+                let effects = self.toggle_favorite(&card);
+                if matches!(self.overlay, Some(Overlay::TmdbFavorites { .. })) {
+                    self.select_library(self.library_index);
+                }
+                effects
+            }
             None => {
                 let message = self.preferences.language.t("tmdbFavoriteNoCard");
                 self.notify(message);
                 vec![]
             }
         }
-    }
-
-    /// Opens the favourites overlay on its first title, or says that none are starred yet.
-    pub fn open_favorites(&mut self) -> Vec<Effect> {
-        if matches!(self.overlay, Some(Overlay::TmdbFavorites { .. })) {
-            return self.back();
-        }
-        // Close IPTV search/recents if it was open before opening favourites.
-        if self.iptv_search.open {
-            self.iptv_search.open = false;
-        }
-        // Another overlay (options, keyboard, recents) is open: the green key does nothing there.
-        if self.overlay.is_some() {
-            return vec![];
-        }
-        self.reclassify_series_favorites();
-        let first = FAVORITE_KINDS
-            .iter()
-            .position(|kind| !self.favorite_cards(*kind).is_empty());
-        let Some(first) = first else {
-            let message = self.preferences.language.t("tmdbFavoritesEmpty");
-            self.notify(message);
-            return vec![];
-        };
-        self.favorite_return = None;
-        self.overlay = Some(Overlay::TmdbFavorites {
-            restore: self.focus.clone(),
-        });
-        self.focus = Target::FavoriteCard(first, 0);
-        self.pressed = None;
-        self.dirty = true;
-        vec![]
-    }
-
-    /// Arrows inside the favourites overlay: left and right along a row, up and down between rows.
-    fn favorites_direction(&mut self, direction: Direction) -> bool {
-        let Target::FavoriteCard(kind, slot) = self.focus else {
-            return false;
-        };
-        let len = |state: &Self, kind: usize| {
-            FAVORITE_KINDS
-                .get(kind)
-                .map_or(0, |kind| state.favorite_cards(*kind).len())
-        };
-        let target = match direction {
-            Direction::Left => Target::FavoriteCard(kind, slot.saturating_sub(1)),
-            Direction::Right => {
-                if slot + 1 < len(self, kind) {
-                    Target::FavoriteCard(kind, slot + 1)
-                } else {
-                    return true;
-                }
-            }
-            Direction::Up | Direction::Down => {
-                let step: isize = if matches!(direction, Direction::Up) {
-                    -1
-                } else {
-                    1
-                };
-                let mut next = kind as isize;
-                loop {
-                    next += step;
-                    if next < 0 || next >= FAVORITE_KINDS.len() as isize {
-                        return true;
-                    }
-                    if len(self, next as usize) > 0 {
-                        break;
-                    }
-                }
-                let next = next as usize;
-                Target::FavoriteCard(next, slot.min(len(self, next).saturating_sub(1)))
-            }
-        };
-        self.focus = target;
-        self.dirty = true;
-        true
     }
 
     /// The poster keys the TMDB art needs now: the Home rails on Home, the favourites' posters while
@@ -1423,6 +1366,24 @@ impl State {
                     }),
             );
         }
+        if matches!(self.overlay, Some(Overlay::TmdbFavorites { .. }))
+            && let Some((_, card)) = self.library_selection()
+            && let Some(key) = card
+                .backdrop_path
+                .as_deref()
+                .and_then(crate::tmdb_images::backdrop_key)
+        {
+            keys.insert(0, key);
+        }
+        if self.iptv_search.open && !self.iptv_search.recents {
+            keys.extend(
+                self.iptv_search
+                    .results
+                    .iter()
+                    .take(8)
+                    .filter_map(|i| i.image.as_deref().and_then(Self::search_cover)),
+            );
+        }
         if let Some(backdrop) = self
             .tmdb_movie_card
             .as_ref()
@@ -1438,9 +1399,18 @@ impl State {
                 }
             }
         }
-        if self.preferences.home_theme == "brasa" && self.page == Page::Home && !self.cinema_browse
+        if self.history_open()
+            || (self.preferences.home_theme == "brasa"
+                && self.page == Page::Home
+                && !self.cinema_browse)
         {
-            for (i, item) in self.iptv_recent_rows().iter().take(5).enumerate() {
+            for (i, item) in self
+                .iptv_recent_rows()
+                .iter()
+                .enumerate()
+                .skip(self.history_start())
+                .take(5)
+            {
                 for key in self.recent_keys(i, item) {
                     if !keys.contains(&key) {
                         keys.push(key);
@@ -2189,6 +2159,10 @@ impl State {
 
     /// Opens the blue-button list of movies and episodes Luma opened in LG-IPTV.
     pub fn open_iptv_recents(&mut self) {
+        if let Some(Overlay::TmdbFavorites { .. }) = self.overlay {
+            self.back();
+        }
+        self.history_index = 0;
         self.iptv_search.open = true;
         self.iptv_search.recents = true;
         self.iptv_search.query.clear();
@@ -2338,12 +2312,8 @@ impl State {
         if intent == StoreIntent::Recents {
             self.monsserver.trigger_sync(false);
         }
-        if intent == StoreIntent::Recents
-            && self.iptv_search.recents
-            && self.focus == Target::IptvSearchClose
-            && !self.iptv_recent_rows().is_empty()
-        {
-            self.focus = Target::IptvResult(0);
+        if intent == StoreIntent::Recents && self.history_open() {
+            self.select_history(self.history_index);
         }
         self.dirty = true;
         match channel {
@@ -3264,6 +3234,7 @@ impl State {
     }
 
     pub fn focus(&mut self, target: Target, controls: &[Control]) {
+        self.track_library(&target);
         if matches!(self.subpage, Some(Subpage::WidgetPosition(_)))
             && let Target::Choice(cell) = target
         {
@@ -3346,6 +3317,7 @@ impl State {
 
     /// Hover and pointer-down must not move the control before pointer-up.
     pub fn pointer_focus(&mut self, target: Target) {
+        self.track_library(&target);
         if matches!(self.subpage, Some(Subpage::WidgetPosition(_)))
             && let Target::Choice(cell) = target
         {
@@ -3696,9 +3668,7 @@ impl State {
         if self.recents_open() {
             return self.recent_direction(direction);
         }
-        if matches!(self.overlay, Some(Overlay::TmdbFavorites { .. }))
-            && self.favorites_direction(direction)
-        {
+        if self.library_direction(direction) {
             return vec![];
         }
         if self.iptv_search.open && !self.iptv_search.recents {
@@ -6100,6 +6070,23 @@ impl State {
                 self.focus = Target::UniversalSearch;
                 self.dirty = true;
             }
+            Target::LibraryClose => return self.back(),
+            Target::LibraryFilter(n) => {
+                self.library_filter = n;
+                self.select_library(0);
+            }
+            Target::LibraryDetails | Target::LibraryRemove => {
+                if let Some((target, card)) = self.library_selection() {
+                    if self.focus == Target::LibraryRemove {
+                        let effects = self.toggle_favorite(&card);
+                        self.select_library(self.library_index);
+                        return effects;
+                    }
+                    self.focus = target;
+                    return self.activate();
+                }
+            }
+            Target::HistoryPlay => return self.activate_iptv_recent(self.history_index),
             Target::FavoriteCard(kind, slot) => {
                 let origin = Target::FavoriteCard(kind, slot);
                 let Some(kind) = FAVORITE_KINDS.get(kind).copied() else {
@@ -7410,3 +7397,4 @@ impl State {
 }
 
 include!("cinema_state.rs");
+include!("library_state.rs");

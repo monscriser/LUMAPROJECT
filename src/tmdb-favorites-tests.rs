@@ -43,9 +43,10 @@ fn starred_titles_are_kept_by_kind_and_removed_when_starred_again() {
 #[test]
 fn quick_green_opens_favourites_and_long_green_stars_the_focused_title() {
     let mut state = State::new(Preferences::default());
-    // Nothing is starred yet, so a quick press opens nothing.
+    // Even an empty collection has a filter and a way back.
     assert!(state.green_release(false).is_empty());
-    assert!(state.overlay.is_none());
+    assert_eq!(state.focus, Target::LibraryFilter(0));
+    state.back();
     // A long press on the movie banner stars its title.
     state.tmdb_movie_card = Some(card(7, TmdbCardMediaType::Movie));
     state.focus = Target::TmdbMoviePlay;
@@ -131,7 +132,7 @@ fn back_in_a_favourite_series_goes_one_level_at_a_time() {
 }
 
 #[test]
-fn arrows_move_along_favourite_rows_and_skip_empty_rows() {
+fn mixed_rail_filters_keep_original_card_identity() {
     let mut state = State::new(Preferences::default());
     state.toggle_favorite(&card(1, TmdbCardMediaType::Anime));
     state.toggle_favorite(&card(2, TmdbCardMediaType::Anime));
@@ -142,14 +143,24 @@ fn arrows_move_along_favourite_rows_and_skip_empty_rows() {
     state.focus = Target::FavoriteCard(0, 0);
     state.direction(Direction::Right, &[]);
     assert_eq!(state.focus, Target::FavoriteCard(0, 1));
-    // No third anime: the arrow stops at the last title.
     state.direction(Direction::Right, &[]);
-    assert_eq!(state.focus, Target::FavoriteCard(0, 1));
-    // The Movies row is empty, so Down lands on the Series row, clamped to its one title.
-    state.direction(Direction::Down, &[]);
     assert_eq!(state.focus, Target::FavoriteCard(2, 0));
     state.direction(Direction::Up, &[]);
+    assert_eq!(state.focus, Target::LibraryFilter(0));
+    state.direction(Direction::Right, &[]);
+    state.activate();
     assert_eq!(state.focus, Target::FavoriteCard(0, 0));
+    state.direction(Direction::Right, &[]);
+    state.direction(Direction::Right, &[]);
+    assert_eq!(state.focus, Target::FavoriteCard(0, 1));
+    state.direction(Direction::Up, &[]);
+    state.direction(Direction::Up, &[]);
+    state.direction(Direction::Right, &[]);
+    assert_eq!(state.focus, Target::LibraryRemove);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(state.focus, Target::FavoriteCard(0, 0));
+    assert_eq!(titles(&state, TmdbCardMediaType::Anime), ["Title 1"]);
+    assert_eq!(titles(&state, TmdbCardMediaType::Series), ["Title 3"]);
 }
 
 #[test]
@@ -191,4 +202,52 @@ fn home_movie_card_opens_its_banner_with_the_synopsis_not_a_search() {
     // Back returns to the Home card that opened the banner.
     assert!(state.back().is_empty());
     assert_eq!(state.focus, Target::TmdbCard(section.index(), 0));
+}
+
+#[test]
+fn history_actions_and_filters_keep_focus_inside_each_panel() {
+    use Direction::*;
+    for (theme, _) in crate::model::THEMES {
+        let mut s = super::ready();
+        s.preferences.home_theme = theme.into();
+        s.preferences.iptv_recents=(0..12).map(|i|serde_json::from_value(serde_json::json!({"title":format!("Title {i}"),"id":i.to_string(),"episode":{"series_id":i.to_string(),"season":1,"number":2}})).unwrap()).collect();
+        s.open(0);
+        s.focus = Target::HomeRecents;
+        s.activate();
+        let step = |s: &mut State, d| {
+            s.direction(d, &super::controls(s));
+            assert!(
+                super::controls(s).iter().any(|c| c.target == s.focus),
+                "{theme} {:?}",
+                s.focus
+            );
+        };
+        for _ in 0..11 {
+            step(&mut s, Right)
+        }
+        assert_eq!(s.focus, Target::IptvResult(11));
+        step(&mut s, Up);
+        step(&mut s, Right);
+        assert_eq!(s.focus, Target::IptvNext(11));
+        step(&mut s, Up);
+        s.activate();
+        assert_eq!(s.focus, Target::HomeRecents);
+        for i in 1..12 {
+            s.toggle_favorite(&card(i, TmdbCardMediaType::Movie));
+        }
+        s.focus = Target::HomeFavorites;
+        s.activate();
+        for _ in 0..10 {
+            step(&mut s, Right)
+        }
+        assert_eq!(s.focus, Target::FavoriteCard(3, 10));
+        step(&mut s, Up);
+        step(&mut s, Up);
+        s.activate();
+        assert_eq!(s.focus, Target::TmdbMoviePlay);
+        s.back();
+        assert_eq!(s.focus, Target::FavoriteCard(3, 10));
+        s.back();
+        assert_eq!(s.focus, Target::HomeFavorites);
+    }
 }
