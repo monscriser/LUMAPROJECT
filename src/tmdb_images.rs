@@ -30,6 +30,10 @@ const PREFIX: &str = "tmdb-poster:";
 const JW_PREFIX: &str = "jw-poster:";
 const JW_IMAGE_BASE: &str = "https://images.justwatch.com";
 const WP_THUMB_PREFIX: &str = "wp-thumb:";
+const COVER_PREFIX: &str = "iptv-cover:";
+/// Provider covers come in any size; the largest Home use is a 325px card.
+const COVER_SOURCE_DIMENSION: u32 = 2048;
+const COVER_DIMENSION: u32 = 512;
 /// A w342 poster is about 30 KB. The bounds only stop a hostile or broken reply.
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 1024;
@@ -56,7 +60,7 @@ pub fn hero_key(path: &str, full_hd: bool) -> Option<String> {
     sized_key(if full_hd { "original" } else { "w1280" }, path)
 }
 pub fn is_remote_texture(key: &str) -> bool {
-    [PREFIX, JW_PREFIX, WP_THUMB_PREFIX]
+    [PREFIX, JW_PREFIX, WP_THUMB_PREFIX, COVER_PREFIX]
         .iter()
         .any(|p| key.starts_with(p))
 }
@@ -79,6 +83,11 @@ fn sized_key(size: &str, path: &str) -> Option<String> {
         rest.find('/').map(|idx| &rest[idx..])?
     } else {
         trimmed
+    };
+    let rel = if trimmed.starts_with('/') {
+        rel
+    } else {
+        rel.split(['?', '#']).next()?
     };
     let name = rel.strip_prefix('/')?;
     let plain = !name.is_empty()
@@ -118,7 +127,31 @@ pub fn wallpaper_thumb_key(thumb_url: &str) -> Option<String> {
     Some(format!("{WP_THUMB_PREFIX}{trimmed}"))
 }
 
+/// The texture key for a cover the IPTV provider supplies, the last resort for a recent title that
+/// TMDB does not know. It is the address LGIPTV itself loads; one carrying an account is refused.
+pub fn cover_key(cover: &str) -> Option<String> {
+    let cover = cover.trim();
+    if cover.len() > 1024 {
+        return None;
+    }
+    let url = url::Url::parse(cover).ok()?;
+    let plain = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !url.query_pairs().any(|(name, _)| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "username" | "password" | "token"
+            )
+        });
+    plain.then(|| format!("{COVER_PREFIX}{url}"))
+}
+
 fn url(key: &str) -> Option<String> {
+    if let Some(cover) = key.strip_prefix(COVER_PREFIX) {
+        return Some(cover.to_owned());
+    }
     if let Some(path) = key.strip_prefix(PREFIX) {
         return Some(format!("{}/{path}", crate::tmdb::TMDB_IMAGE_BASE));
     }
@@ -154,13 +187,17 @@ impl PosterFetcher {
             let _ = thread::Builder::new()
                 .name(format!("tmdb-posters-{worker_idx}"))
                 .spawn(move || {
-                    let agent = ureq::Agent::config_builder()
-                        .timeout_global(Some(Duration::from_secs(6)))
-                        .max_redirects(3)
-                        .https_only(true)
-                        .proxy(None)
-                        .build()
-                        .new_agent();
+                    let agent = |https| {
+                        ureq::Agent::config_builder()
+                            .timeout_global(Some(Duration::from_secs(6)))
+                            .max_redirects(3)
+                            .https_only(https)
+                            .proxy(None)
+                            .build()
+                            .new_agent()
+                    };
+                    // Many IPTV providers serve their covers over plain HTTP only.
+                    let (agent, covers) = (agent(true), agent(false));
                     loop {
                         let (key, display) = {
                             let (lock, cvar) = &*queue;
@@ -180,7 +217,12 @@ impl PosterFetcher {
                                 None => (q.upcoming.take().expect("upcoming job"), false),
                             }
                         };
-                        let image = fetch(&agent, &key, disk_cache.as_deref());
+                        let agent = if key.starts_with(COVER_PREFIX) {
+                            &covers
+                        } else {
+                            &agent
+                        };
+                        let image = fetch(agent, &key, disk_cache.as_deref());
                         if display && sender.send((key, image)).is_err() {
                             break;
                         }
@@ -320,11 +362,27 @@ fn decode_for(key: &str, bytes: &[u8]) -> Option<RgbaImage> {
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(if is_hero(key) { 1920 } else { MAX_DIMENSION });
-    limits.max_image_height = Some(if is_hero(key) { 1080 } else { MAX_DIMENSION });
+    let cover = key.starts_with(COVER_PREFIX);
+    let (width, height) = if is_hero(key) {
+        (1920, 1080)
+    } else if cover {
+        (COVER_SOURCE_DIMENSION, COVER_SOURCE_DIMENSION)
+    } else {
+        (MAX_DIMENSION, MAX_DIMENSION)
+    };
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
     limits.max_alloc = Some(MAX_ALLOC);
     reader.limits(limits);
-    Some(reader.decode().ok()?.into_rgba8())
+    let image = reader.decode().ok()?;
+    if cover && image.width().max(image.height()) > COVER_DIMENSION {
+        return Some(
+            image
+                .thumbnail(COVER_DIMENSION, COVER_DIMENSION)
+                .into_rgba8(),
+        );
+    }
+    Some(image.into_rgba8())
 }
 
 /// Poster bookkeeping on the SDL thread: what needs a download, what is in flight, what
@@ -394,6 +452,29 @@ impl PosterCache {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_covers_are_bounded_and_never_carry_an_account() {
+        let key = cover_key(" http://img.example/a b.jpg ").unwrap();
+        assert!(is_remote_texture(&key) && !is_hero(&key));
+        assert_eq!(url(&key).as_deref(), Some("http://img.example/a%20b.jpg"));
+        assert!(cache_path(Path::new("/x"), &key).is_none());
+        for bad in [
+            "",
+            "/a.jpg",
+            "file:///etc/passwd",
+            "http://u:p@img.example/a.jpg",
+            "http://img.example/a.jpg?username=u&password=p",
+        ] {
+            assert!(cover_key(bad).is_none(), "{bad}");
+        }
+        let mut data = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1000, 1500)
+            .write_to(&mut data, image::ImageFormat::Jpeg)
+            .unwrap();
+        let cover = decode_for(&key, data.get_ref()).unwrap();
+        assert_eq!(cover.height(), COVER_DIMENSION);
+        assert!(decode_for("poster", data.get_ref()).is_none());
+    }
     #[test]
     fn cinema_hd_decode_is_bounded_and_does_not_expand_poster_limits() {
         let key = hero_key("/a.jpg", true).unwrap();

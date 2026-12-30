@@ -390,7 +390,11 @@ impl Platform {
                         Response::Uninstalled { id, result }
                     }
                     CatalogRequest::IptvStore => Response::IptvStore(if webos {
-                        crate::iptv_store::read(std::path::Path::new(crate::iptv_store::LOCAL_STORAGE))
+                        crate::iptv_store::read_installed(
+                            std::path::Path::new(crate::iptv_store::NATIVE_APP),
+                            std::path::Path::new(crate::iptv_store::NATIVE_DATA),
+                            std::path::Path::new(crate::iptv_store::LOCAL_STORAGE),
+                        )
                     } else {
                         Ok(crate::iptv_store::IptvStore::default())
                     }),

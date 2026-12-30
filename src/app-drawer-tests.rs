@@ -35,22 +35,40 @@ fn app_navigation_wraps_in_list_order_and_reveals_both_ends() {
             .collect();
             assert!(targets.len() > 6);
             let preferences = serde_json::to_value(&state.preferences).unwrap();
-            state.focus(targets[0].clone(), &controls(&state));
-            for (direction, expected) in [
-                (Direction::Left, targets.last().unwrap()),
-                (Direction::Right, &targets[0]),
-            ] {
+            let last = targets.last().unwrap();
+            // The Home strip ends at the Apps button, so only the drawer and its dock wrap.
+            let steps = if page == 0 {
+                [
+                    (last, Direction::Left, &targets[targets.len() - 2]),
+                    (&targets[0], Direction::Left, &targets[0]),
+                ]
+            } else {
+                [
+                    (&targets[0], Direction::Left, last),
+                    (last, Direction::Right, &targets[0]),
+                ]
+            };
+            for (from, direction, expected) in steps {
+                state.focus(from.clone(), &controls(&state));
                 assert!(state.direction(direction, &controls(&state)).is_empty());
                 assert_eq!(&state.focus, expected);
                 let rendered = controls(&state);
                 let card = rendered.iter().find(|c| c.target == state.focus).unwrap();
                 if page == 0 || dock {
-                    assert!(card.rect.x >= crate::state::HOME_STRIP_LEFT - 0.001);
-                    assert!(card.rect.x + card.rect.w <= crate::state::HOME_STRIP_RIGHT + 0.001);
+                    let strip = state.favorites_viewport();
+                    assert!(card.rect.x >= strip.x - 0.001);
+                    assert!(card.rect.x + card.rect.w <= strip.x + strip.w + 0.001);
                 } else {
                     assert!(card.rect.y >= state.drawer_grid_top() - 8. - 0.001);
                     assert!(card.rect.y + card.rect.h <= 1080.);
                 }
+            }
+            if page == 0 {
+                state.focus(last.clone(), &controls(&state));
+                state.direction(Direction::Right, &controls(&state));
+                assert_eq!(state.focus, Target::HomeApps);
+                state.direction(Direction::Left, &controls(&state));
+                assert_eq!(&state.focus, last);
             }
             // Horizontal grid navigation crosses rows rather than wrapping each row.
             state.focus(targets[5].clone(), &controls(&state));
@@ -79,8 +97,13 @@ fn app_navigation_with_one_or_no_apps_stays_valid() {
         };
         state.focus = target.clone();
         for direction in [Direction::Left, Direction::Right] {
+            state.focus = target.clone();
             assert!(state.direction(direction, &controls(&state)).is_empty());
-            assert_eq!(state.focus, target);
+            if page == 0 && matches!(direction, Direction::Right) {
+                assert_eq!(state.focus, Target::HomeApps);
+            } else {
+                assert_eq!(state.focus, target);
+            }
         }
         state.inventory.apps.clear();
         state.open(page);
@@ -509,39 +532,14 @@ fn app_drawer_picker_saves_only_on_selection_and_restores_its_parent() {
 }
 
 #[test]
-fn tvos_home_peeks_at_one_noninteractive_app_row_and_minimal_does_not() {
-    for (style, expected_peek, gap) in [
-        (AppDrawerStyle::Tvos, 6, 57.6),
-        (AppDrawerStyle::Minimal, 0, 48.),
-    ] {
+fn home_shows_only_its_dock_and_down_twice_opens_the_drawer_in_both_styles() {
+    for style in AppDrawerStyle::ALL {
         let mut state = ready();
         state.preferences.app_drawer_style = style;
         let rendered = scene(&state);
-        let glass = rendered
-            .draw
-            .iter()
-            .find_map(|draw| match draw {
-                Draw::Glass(rect, ..) if rect.x == 60. => Some(*rect),
-                _ => None,
-            })
-            .unwrap();
-        assert!((1080. - glass.y - glass.h - gap).abs() < 0.001);
-        let preview_cards: Vec<_> = rendered
-            .draw
-            .iter()
-            .filter_map(|draw| match draw {
-                Draw::Image(path, rect, ..) if path.starts_with("surfaces/") && rect.y > 1000. => {
-                    Some(*rect)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(preview_cards.len(), expected_peek);
-        for rect in preview_cards {
-            assert!((1080. - rect.y - 24.).abs() < 0.001);
-            assert!((rect.y - glass.y - glass.h - 33.6).abs() < 0.001);
-            assert!(rect.y + rect.h > 1080.);
-        }
+        // No drawer row peeks from under the dock.
+        assert!(!rendered.draw.iter().any(|draw| matches!(draw,
+            Draw::Image(path, rect, ..) if path.starts_with("surfaces/") && rect.y + rect.h > 1080.)));
         assert_eq!(
             rendered
                 .controls
@@ -553,10 +551,9 @@ fn tvos_home_peeks_at_one_noninteractive_app_row_and_minimal_does_not() {
         assert!(state.hit_test(&rendered.controls, 120., 1068.).is_none());
         let favorites = state.preferences.favorites.clone();
         state.focus = Target::App(state.dock_apps()[0].id.clone());
-        // Down from a dock app lands on the pill under it; a second Down opens the app drawer.
+        // Down from a dock app lands on a quick action; a second Down opens the app drawer.
         state.direction(Direction::Down, &rendered.controls);
-        let pill = state.focus.clone();
-        assert!(matches!(pill, Target::Setting(_)));
+        assert!(matches!(state.focus, Target::Setting(_)));
         state.direction(Direction::Down, &rendered.controls);
         assert_eq!(state.page, crate::state::Page::Apps);
         state.back();

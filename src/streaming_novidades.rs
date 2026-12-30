@@ -714,6 +714,8 @@ pub fn format_last_updated(fetched_at_secs: u64, offset_secs: i64, portuguese: b
 pub struct NovidadesFetchResult {
     pub fetched_at_secs: u64,
     pub releases: Vec<StreamingRelease>,
+    /// Nothing new could be fetched (no network, or the clock is not set yet): ask again soon.
+    pub retry: bool,
 }
 
 /// Async background worker that fetches Brazilian streaming releases from JustWatch GraphQL
@@ -783,10 +785,32 @@ fn run_fetch(agent: &ureq::Agent, job: &FetchJob) -> Result<NovidadesFetchResult
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let today = today_epoch_days();
+    run_fetch_at(agent, job, now_secs)
+}
+
+/// Any earlier clock is wrong: TVs start with one until the network sets it.
+const CLOCK_SET_AFTER: u64 = 1_750_000_000;
+
+fn run_fetch_at(
+    agent: &ureq::Agent,
+    job: &FetchJob,
+    now_secs: u64,
+) -> Result<NovidadesFetchResult, String> {
+    let today = (now_secs / 86_400) as i64;
 
     // Serve fresh 24h disk cache immediately (and prune any item older than 7 days)
     let cached_prev = job.cache_dir.as_deref().and_then(load_disk_cache);
+    if now_secs < CLOCK_SET_AFTER {
+        // Without the date neither the 24h limit nor the 7-day window means anything.
+        return match cached_prev {
+            Some(cached) if !cached.releases.is_empty() => Ok(NovidadesFetchResult {
+                fetched_at_secs: cached.fetched_at_secs,
+                releases: cached.releases,
+                retry: true,
+            }),
+            _ => Err("Aguardando a data da TV".to_string()),
+        };
+    }
     if !job.force_refresh
         && let Some(ref cached) = cached_prev
         && !cached.releases.is_empty()
@@ -805,6 +829,7 @@ fn run_fetch(agent: &ureq::Agent, job: &FetchJob) -> Result<NovidadesFetchResult
             return Ok(NovidadesFetchResult {
                 fetched_at_secs: cached.fetched_at_secs,
                 releases: fresh_window,
+                retry: false,
             });
         }
     }
@@ -833,6 +858,8 @@ fn run_fetch(agent: &ureq::Agent, job: &FetchJob) -> Result<NovidadesFetchResult
     }
 
     // Incremental merge: keep previously cached releases still inside the 7-day rolling window
+    let fetched_any = !all.is_empty();
+    let prev_stamp = cached_prev.as_ref().map(|prev| prev.fetched_at_secs);
     if let Some(prev) = cached_prev {
         for item in prev.releases {
             if let Some(d) = parse_ymd_days(&item.added_date)
@@ -847,6 +874,14 @@ fn run_fetch(agent: &ureq::Agent, job: &FetchJob) -> Result<NovidadesFetchResult
     if deduped.is_empty() {
         return Err("Nenhuma novidade encontrada nos últimos 7 dias".to_string());
     }
+    if !fetched_any {
+        // Only old releases: keep their date, so the next attempt is not held back for 24h.
+        return Ok(NovidadesFetchResult {
+            fetched_at_secs: prev_stamp.unwrap_or(now_secs),
+            releases: deduped,
+            retry: true,
+        });
+    }
     let saved_at = match job.cache_dir.as_deref() {
         Some(dir) => save_disk_cache(dir, &deduped),
         None => now_secs,
@@ -854,6 +889,7 @@ fn run_fetch(agent: &ureq::Agent, job: &FetchJob) -> Result<NovidadesFetchResult
     Ok(NovidadesFetchResult {
         fetched_at_secs: saved_at,
         releases: deduped,
+        retry: false,
     })
 }
 
@@ -1233,6 +1269,55 @@ mod tests {
             poster_key: None,
             overview: String::new(),
         }
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_old_date_and_asks_again() {
+        let dir = std::env::temp_dir().join(format!("luma-novidades-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let release = StreamingRelease {
+            id: "m:1".into(),
+            media_type: ReleaseMediaType::Movie,
+            title: "Filme".into(),
+            original_title: "Filme".into(),
+            year: None,
+            tmdb_id: None,
+            imdb_id: None,
+            season_number: None,
+            is_new_episode: false,
+            is_anime: false,
+            platforms: vec![],
+            added_date: ymd_days_ago(1),
+            days_ago: 1,
+            poster_key: None,
+            overview: String::new(),
+        };
+        let old = now - 2 * 86_400;
+        let raw = serde_json::to_string(&DiskCache {
+            fetched_at_secs: old,
+            releases: vec![release],
+        })
+        .unwrap();
+        std::fs::write(dir.join(CACHE_FILE), &raw).unwrap();
+        // Every request goes to a closed port of this computer.
+        let agent = ureq::Agent::config_builder()
+            .proxy(Some(ureq::Proxy::new("http://127.0.0.1:1").unwrap()))
+            .build()
+            .new_agent();
+        let job = FetchJob {
+            cache_dir: Some(dir.clone()),
+            tmdb_api_key: None,
+            force_refresh: false,
+        };
+        // No network, then the clock a TV has right after power-on (end of 2019).
+        for clock in [now, 1_577_836_818] {
+            let result = run_fetch_at(&agent, &job, clock).unwrap();
+            assert!(result.retry);
+            assert_eq!((result.fetched_at_secs, result.releases.len()), (old, 1));
+            assert_eq!(std::fs::read_to_string(dir.join(CACHE_FILE)).unwrap(), raw);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -601,6 +601,116 @@ fn controls(state: &State) -> Vec<crate::state::Control> {
 }
 
 #[test]
+fn launcher_brasa_home_marker_and_up_follow_the_visible_shelf() {
+    use crate::renderer::Draw;
+    let mut s = ready();
+    s.preferences.home_theme = "brasa".into();
+    s.preferences.iptv_recents = serde_json::from_value(json!([{
+        "title":"Demo", "id":"111", "extension":"mp4",
+        "episode":{"series_id":"7","season":1,"number":2}
+    }]))
+    .unwrap();
+    s.open(0);
+    for tab in [Target::Nav(0), Target::Nav(2), Target::CinemaHome] {
+        s.focus = tab.clone();
+        s.activate();
+        s.focus = Target::HomeRecents;
+        let page = scene(&s);
+        for item in &page.controls {
+            if matches!(item.target, Target::CinemaHome | Target::Nav(_)) {
+                let r = item.rect;
+                let marked = page.draw.iter().any(|d| {
+                    matches!(d,Draw::Shape(m,..)
+                    if m.h == 4. && m.x == r.x + 23. && m.y == r.y + r.h - 6.)
+                });
+                assert_eq!(marked, item.target == tab, "{tab:?} / {:?}", item.target);
+            }
+        }
+        assert_eq!(
+            page.controls
+                .iter()
+                .any(|c| c.target == Target::CinemaRecent(0)),
+            tab == Target::CinemaHome
+        );
+        s.direction(Direction::Up, &page.controls);
+        assert_eq!(s.focus, tab);
+    }
+}
+
+#[test]
+fn launcher_settings_keep_real_app_tiles_anchored() {
+    use crate::renderer::Draw;
+    for theme in ["mare", "estacao"] {
+        let mut s = ready();
+        s.preferences.home_theme = theme.into();
+        s.preferences.reduced_motion = false;
+        s.open(0);
+        let app = controls(&s)
+            .into_iter()
+            .find(|c| matches!(c.target, Target::App(_)))
+            .unwrap();
+        s.focus = Target::SettingsMenu;
+        for full in [false, true] {
+            if full {
+                s.drawer_visibility = 0.9;
+            }
+            s.activate();
+            let page = scene(&s);
+            assert!(page.controls.iter().any(|c| c.target == s.focus));
+            assert!(!page.controls.iter().any(|c| c.target == app.target));
+            assert!(
+                page.draw.iter().any(|d| matches!(d, Draw::Shadow(r,..)
+                if r.x == app.rect.x && r.y == app.rect.y + 9. && r.w == app.rect.w)),
+                "{theme} full={full}"
+            );
+        }
+        s.back();
+        assert_eq!(s.page, Page::Home);
+        assert!(controls(&s).iter().any(|c| c.target == s.focus));
+    }
+}
+
+#[test]
+fn launcher_theme_navigation_keeps_focus_on_visible_controls() {
+    let mut errors = vec![];
+    for (theme, _) in crate::model::THEMES {
+        let mut s = ready();
+        s.preferences.home_theme = theme.into();
+        s.open(0);
+        let home = controls(&s);
+        for target in [
+            s.focus.clone(),
+            Target::SettingsMenu,
+            Target::UniversalSearch,
+            Target::HomeApps,
+        ] {
+            if !home.iter().any(|c| c.target == target) {
+                errors.push(format!("{theme} missing {target:?}"));
+            }
+        }
+        for item in &home {
+            for dir in [
+                Direction::Up,
+                Direction::Down,
+                Direction::Left,
+                Direction::Right,
+            ] {
+                s.open(0);
+                s.focus = item.target.clone();
+                s.direction(dir, &home);
+                if !controls(&s).iter().any(|c| c.target == s.focus) {
+                    errors.push(format!(
+                        "{theme} {:?} {dir:?} -> {:?}",
+                        item.target, s.focus
+                    ));
+                }
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+#[test]
 fn favorites_stay_inside_their_card_for_drawing_hits_and_wheel() {
     let mut state = ready();
     let favorites: Vec<_> = state
@@ -612,23 +722,28 @@ fn favorites_stay_inside_their_card_for_drawing_hits_and_wheel() {
         .collect();
     state.preferences.favorites = Some(favorites.clone());
     let card = state.favorites_viewport();
-    assert_eq!((card.x, card.x + card.w), (60., 1860.));
+    let pitch = state.dock_pitch_for(9);
+    let y = state.dock_y() + 61.;
+    assert_eq!((card.x, (card.x + card.w).round()), (72., 1160.));
     // The seventh tile lies beyond the card, so it is neither drawn there nor a target.
-    assert!(state.hit_test(&controls(&state), 1880., 880.).is_none());
-    assert!(!state.wheel_scroll(&controls(&state), Some((1880., 880.)), 0, -1));
+    assert!(!matches!(
+        state.hit_test(&controls(&state), 1163., y),
+        Some(Target::App(_))
+    ));
+    assert!(!state.wheel_scroll(&controls(&state), Some((1163., y)), 0, -1));
     assert_eq!(state.home_scroll, 0.);
     assert_eq!(
-        state.hit_test(&controls(&state), 1800., 880.),
+        state.hit_test(&controls(&state), 1060., y),
         Some(Target::App(favorites[5].clone()))
     );
-    assert!(state.wheel_scroll(&controls(&state), Some((1800., 880.)), 0, -1));
-    assert!((state.home_scroll - crate::state::HOME_TILE_PITCH).abs() < 0.01);
+    assert!(state.wheel_scroll(&controls(&state), Some((1060., y)), 0, -1));
+    assert!((state.home_scroll - pitch).abs() < 0.01);
     assert_eq!(state.scroll, 0.);
     // After scrolling, the first tile has left the card at the left.
-    assert!(state.hit_test(&controls(&state), 40., 880.).is_none());
+    assert!(state.hit_test(&controls(&state), 40., y).is_none());
     let scene = scene(&state);
     assert!(scene.draw.iter().any(|draw| matches!(draw, crate::renderer::Draw::Clip(Some(rect)) if rect.x == card.x && rect.w == card.w)));
-    assert!(state.wheel_scroll(&scene.controls, Some((200., 880.)), 0, 1));
+    assert!(state.wheel_scroll(&scene.controls, Some((200., y)), 0, 1));
     assert_eq!(state.home_scroll, 0.);
     assert_eq!(state.scroll, 0.);
 }
@@ -861,6 +976,7 @@ fn preferences_round_trip_and_corrupt_data_is_not_silently_overwritten() {
     let path = directory.join("preferences.json");
     let mut preferences = Preferences {
         favorites: Some(vec![]),
+        home_theme: "geada".into(),
         background: "custom-00000000000000000000000000000001".into(),
         ..Preferences::default()
     };
@@ -1136,7 +1252,7 @@ fn legacy_greeting_names_are_restored_and_saved() {
     state.direction(Direction::Down, &controls(&state));
     assert_eq!(state.focus, Target::DateFormat);
     state.direction(Direction::Left, &controls(&state));
-    assert_eq!(state.focus, Target::WidgetCell(1));
+    assert_eq!(state.focus, Target::WidgetCell(0));
     assert!(state.subpage.is_none());
 }
 
@@ -1285,7 +1401,7 @@ fn all_app_galleries_are_artwork_only_even_with_legacy_caption_preferences() {
     let mut state = ready();
     for (home, apps) in [(false, true), (true, false), (true, true), (false, false)] {
         state.preferences =
-            serde_json::from_value(json!({"show_home_names": home, "show_app_names": apps}))
+            serde_json::from_value(json!({"show_home_names": home, "show_app_names": apps, "reduced_motion": true}))
                 .unwrap();
         for page in [0, 1, 2] {
             state.open(page);
@@ -1309,9 +1425,14 @@ fn all_app_galleries_are_artwork_only_even_with_legacy_caption_preferences() {
                         }
                 })
                 .unwrap();
-            assert_eq!(
-                card.rect.h,
-                if page == 2 { 202.5 } else { 154.4 },
+            // Home tiles keep their proportions when the strip narrows them to fit six.
+            let expected = match page {
+                0 => 122. * card.rect.w / crate::state::HOME_TILE_WIDTH,
+                1 => 154.4,
+                _ => 202.5,
+            };
+            assert!(
+                (card.rect.h - expected).abs() < 0.01,
                 "Hidden captions must not reserve space"
             );
         }
@@ -1704,7 +1825,10 @@ fn background_sidebar_right_focuses_upload_and_ok_restores_the_applied_backgroun
     assert_eq!(state.focus, Target::UploadWallpaper);
     state.back();
     state.activate();
-    assert_eq!(state.focus, Target::Background(0));
+    let Target::Background(applied) = state.focus else {
+        panic!("{:?}", state.focus)
+    };
+    assert_eq!(state.background_id(applied), Some("midnight"));
 }
 
 #[test]
@@ -3157,16 +3281,15 @@ fn widgets_group_existing_settings_and_restore_each_parent_without_changing_pref
     }]);
     let saved = serde_json::to_value(&state.preferences).unwrap();
     state.open(2);
-    assert_eq!(SECTION_COUNT, 6);
+    assert_eq!(SECTION_COUNT, 7);
     assert!(
         !controls(&state)
             .iter()
             .any(|control| control.target == Target::Setting(6))
     );
-    state.direction(Direction::Down, &controls(&state));
-    state.direction(Direction::Down, &controls(&state));
-    state.direction(Direction::Down, &controls(&state));
-    state.direction(Direction::Down, &controls(&state));
+    for _ in 0..5 {
+        state.direction(Direction::Down, &controls(&state));
+    }
     assert_eq!(state.focus, Target::Sidebar(WIDGETS_SECTION));
     state.direction(Direction::Right, &controls(&state));
     assert_eq!(state.focus, Target::WidgetAdd);
@@ -3244,7 +3367,7 @@ fn widgets_are_localized_without_legacy_sidebar_entries() {
                 .iter()
                 .filter(|c| matches!(c.target, Target::Sidebar(_)))
                 .count(),
-            6
+            crate::state::SECTION_COUNT
         );
         assert_eq!(
             page.controls
@@ -3541,7 +3664,7 @@ fn clock_stays_readable_with_combined_greeting_and_no_input_descriptions() {
             state.preferences.show_seconds,
         );
         assert!(rendered.draw.iter().any(|draw| matches!(draw,
-            Draw::Text(text, rect, style, ..) if text == &label && style.size == 24. && rect.h >= 24.
+            Draw::Text(text, rect, style, ..) if text == &label && style.size == 30. && rect.h >= 30.
         )));
         let input = &state.inventory.inputs[0];
         let description = view::input_status(
@@ -3571,8 +3694,8 @@ fn clock_menu_is_aligned_top_right() {
         .unwrap();
     assert_eq!(button.rect.y, 48.);
     assert_eq!(button.rect.h, 64.);
-    assert!(button.rect.w > 48. && button.rect.w < 220.);
-    assert_eq!(button.rect.x + button.rect.w, 1836.);
+    assert_eq!(button.rect.w, 64.);
+    assert_eq!(button.rect.x + button.rect.w, 1828.);
     let (x, y) = button.rect.center();
     assert_eq!(
         ready().hit_test(&rendered.controls, x, y),
@@ -4247,7 +4370,7 @@ fn tv_input_row_reads_once_toggles_and_rereads_after_a_failed_change() {
 fn hovering_corner_controls_keeps_their_geometry_and_does_not_change_pages() {
     use crate::renderer::Draw;
     let mut state = ready();
-    let tab = |state: &State| {
+    let gear = |state: &State| {
         let scene = scene(state);
         let rect = scene
             .controls
@@ -4255,23 +4378,23 @@ fn hovering_corner_controls_keeps_their_geometry_and_does_not_change_pages() {
             .find(|c| c.target == Target::SettingsMenu)
             .unwrap()
             .rect;
-        let pill = scene.draw.iter().find_map(|draw| match draw {
-            Draw::Glass(r, _, color)
-                if (r.x, r.y, r.w, r.h) == (rect.x, rect.y, rect.w, rect.h) =>
+        let icon = scene.draw.iter().find_map(|draw| match draw {
+            Draw::TintedImage(path, r, _, _, color)
+                if path.ends_with("settings.lvec") && rect.contains(r.x, r.y) =>
             {
-                Some(*color)
+                Some(([r.x, r.y, r.w, r.h], *color))
             }
             _ => None,
         });
-        (pill.unwrap(), [rect.x, rect.y, rect.w, rect.h])
+        (icon.unwrap(), [rect.x, rect.y, rect.w, rect.h])
     };
-    let idle = tab(&state);
+    let idle = gear(&state);
     state.pointer_focus(Target::SettingsMenu);
     state.hover = Some(Target::SettingsMenu);
-    assert_eq!(tab(&state), idle);
+    assert_eq!(gear(&state), idle);
     assert_eq!(state.page, Page::Home);
     state.hover = None;
-    assert_eq!(tab(&state), idle);
+    assert_eq!(gear(&state), idle);
 }
 
 #[test]
@@ -4518,54 +4641,35 @@ fn energy_saving_pill_follows_the_tv_when_its_menu_changed_the_setting() {
 }
 
 #[test]
-fn energy_saving_and_screen_off_timer_sit_under_the_dock_on_home() {
-    // With the demo inventory, the dock has apps for Up from the pills to reach.
+fn energy_saving_and_screen_off_timer_sit_beside_the_dock_on_home() {
+    use crate::state::{ENERGY_SAVING_SETTING, SCREEN_OFF_SETTING};
     let mut state = ready();
-    let all = controls(&state);
-    let energy = all
-        .iter()
-        .find(|control| control.target == Target::Setting(crate::state::ENERGY_SAVING_SETTING))
-        .expect("energy saving is on the Home screen");
-    let timer = all
-        .iter()
-        .find(|control| control.target == Target::Setting(crate::state::SCREEN_OFF_SETTING))
-        .expect("screen-off timer is on the Home screen");
-    // Below the dock glass (its tiles end 154.4 px below dock_y, plus 24 px of glass padding)
-    // and inside the 1080 px screen.
-    let dock_bottom = state.dock_y() + 154.4 + 24.;
-    for control in [energy, timer] {
-        assert!(
-            control.rect.y >= dock_bottom,
-            "{:?} sits under the dock",
-            control.target
-        );
-        assert!(control.rect.y + control.rect.h <= 1080.);
+    let row = [
+        Target::HomeApps,
+        Target::Setting(ENERGY_SAVING_SETTING),
+        Target::HomeRecents,
+        Target::HomeFavorites,
+        Target::Setting(SCREEN_OFF_SETTING),
+    ];
+    let last_app = Target::App(state.dock_apps().last().unwrap().id.clone());
+    state.focus = row[0].clone();
+    for target in &row[1..] {
+        state.direction(Direction::Right, &controls(&state));
+        assert_eq!(&state.focus, target);
     }
-    assert!(
-        energy.rect.x < timer.rect.x,
-        "energy saving sits left of the timer"
-    );
-
-    state.focus = Target::Setting(crate::state::ENERGY_SAVING_SETTING);
-    state.direction(Direction::Right, &controls(&state));
-    assert_eq!(
-        state.focus,
-        Target::Setting(crate::state::SCREEN_OFF_SETTING)
-    );
+    for target in row[..4].iter().rev() {
+        state.direction(Direction::Left, &controls(&state));
+        assert_eq!(&state.focus, target);
+    }
+    // Left from the Apps button returns to the dock.
     state.direction(Direction::Left, &controls(&state));
-    assert_eq!(
-        state.focus,
-        Target::Setting(crate::state::ENERGY_SAVING_SETTING)
-    );
-    // Up from a pill returns to the app above it, not to the header.
+    assert_eq!(state.focus, last_app);
+    // Up reaches the content tabs when no rail is above.
+    state.focus = Target::Setting(SCREEN_OFF_SETTING);
     state.direction(Direction::Up, &controls(&state));
-    assert!(
-        matches!(state.focus, Target::App(_)),
-        "Up from the pills reaches a dock app, reached {:?}",
-        state.focus
-    );
-    // Down from a pill opens the app drawer, which keeps the Apps page reachable from the dock.
-    state.focus = Target::Setting(crate::state::SCREEN_OFF_SETTING);
+    assert!(matches!(state.focus, Target::Nav(_)));
+    // Down from a quick action opens the app drawer.
+    state.focus = Target::Setting(SCREEN_OFF_SETTING);
     state.direction(Direction::Down, &controls(&state));
     assert_eq!(state.page, crate::state::Page::Apps);
 }
@@ -4711,32 +4815,50 @@ fn only_posters_already_on_the_gpu_are_drawn_and_the_rest_are_queued_for_downloa
 }
 
 #[test]
-fn energy_and_timer_pills_are_centred_under_the_dock_and_take_pointer_hits() {
-    let state = ready();
-    let all = controls(&state);
-    let rect_of = |id: usize| {
-        all.iter()
-            .find(|control| control.target == Target::Setting(id))
-            .expect("the pill is on Home")
-            .rect
-    };
-    let energy = rect_of(crate::state::ENERGY_SAVING_SETTING);
-    let timer = rect_of(crate::state::SCREEN_OFF_SETTING);
-    let centre = (energy.x + timer.x + timer.w) / 2.;
-    assert!(
-        (centre - 960.).abs() < 0.5,
-        "the pair is centred on the screen, centre {centre}"
-    );
-    for (id, rect) in [
-        (crate::state::ENERGY_SAVING_SETTING, energy),
-        (crate::state::SCREEN_OFF_SETTING, timer),
-    ] {
-        let (x, y) = rect.center();
-        assert_eq!(
-            state.hit_test(&all, x, y),
-            Some(Target::Setting(id)),
-            "a pointer press on the pill reaches it"
-        );
+fn quick_actions_never_overlap_the_dock_and_take_pointer_hits() {
+    use crate::state::{ENERGY_SAVING_SETTING, SCREEN_OFF_SETTING};
+    for theme in ["", "geada", "mare", "estacao"] {
+        for language in crate::i18n::Language::ALL {
+            let mut state = ready();
+            state.preferences.home_theme = theme.into();
+            state.preferences.language = language;
+            let all = controls(&state);
+            // The strip itself: its viewport spans the whole height only to scroll and clip.
+            let mut dock = state.favorites_viewport();
+            (dock.y, dock.h) = (state.dock_y(), 122.);
+            let row: Vec<_> = [
+                Target::HomeApps,
+                Target::Setting(ENERGY_SAVING_SETTING),
+                Target::HomeRecents,
+                Target::HomeFavorites,
+                Target::Setting(SCREEN_OFF_SETTING),
+            ]
+            .into_iter()
+            .map(|target| {
+                let rect = all
+                    .iter()
+                    .find(|control| control.target == target)
+                    .unwrap_or_else(|| panic!("{target:?} is on Home {theme:?}"))
+                    .rect;
+                (target, rect)
+            })
+            .collect();
+            for (i, (target, rect)) in row.iter().enumerate() {
+                let apart = |a: crate::state::Rect, b: crate::state::Rect| {
+                    a.x + a.w <= b.x + 0.01
+                        || b.x + b.w <= a.x + 0.01
+                        || a.y + a.h <= b.y + 0.01
+                        || b.y + b.h <= a.y + 0.01
+                };
+                assert!(apart(*rect, dock), "{target:?} {theme:?} {language:?}");
+                assert!(rect.x + rect.w <= 1836.1 && rect.y + rect.h <= 1080.);
+                for (_, next) in &row[i + 1..] {
+                    assert!(apart(*rect, *next), "{target:?} {theme:?} {language:?}");
+                }
+                let (x, y) = rect.center();
+                assert_eq!(state.hit_test(&all, x, y), Some(target.clone()));
+            }
+        }
     }
 }
 
@@ -5010,4 +5132,49 @@ fn cinema_brightness_failed_activation_keeps_manual_mode() {
     s.energy_saving_response(2, Err("fixture".into()));
     assert!(!s.preferences.cinema_brightness);
     assert_eq!(s.preferences.dimmer_level, 0);
+}
+
+#[test]
+fn launcher_search_remote_across_themes() {
+    use crate::iptv_search::{IptvKind, IptvSearchItem};
+    for (theme, _) in crate::model::THEMES {
+        let mut state = ready();
+        state.preferences.home_theme = theme.into();
+        state.preferences.iptv_server_url.clear();
+        state.focus = Target::UniversalSearch;
+        state.activate();
+        assert_eq!(state.focus, Target::Key(0));
+        state.activate();
+        state.direction(Direction::Right, &[]);
+        state.activate();
+        for _ in 0..4 {
+            state.direction(Direction::Down, &[]);
+        }
+        assert_eq!(state.focus, Target::Key(39));
+        state.activate();
+        assert_eq!(state.iptv_search.query, "AB");
+        assert!(state.iptv_search.focus_first);
+        assert!(state.iptv_search.error.is_some());
+        state.activate();
+        assert_eq!(state.editing_text(), "AB");
+        state.back();
+        state.iptv_search.error = None;
+        state.iptv_search.results = vec![
+            IptvSearchItem {
+                id: "12".into(),
+                title: "AB".into(),
+                image: None,
+                kind: IptvKind::Series,
+                extension: None
+            };
+            2
+        ];
+        state.focus_search_reply();
+        assert_eq!(state.focus, Target::IptvResult(0));
+        state.direction(Direction::Down, &[]);
+        assert_eq!(state.focus, Target::IptvResult(1));
+        state.direction(Direction::Up, &[]);
+        assert_eq!(state.focus, Target::IptvResult(0));
+        assert!(state.activate().iter().any(|e|matches!(e,Effect::LaunchWithParams{params,..} if params["action"]=="play_series" && params["series_id"]=="12")));
+    }
 }

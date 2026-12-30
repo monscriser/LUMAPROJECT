@@ -63,6 +63,7 @@ fn generated_ids_are_safe_and_selection_survives_preferences_reload() {
     assert_ne!(id, format!("custom-{}", random_id().unwrap()));
     let mut preferences = crate::model::Preferences {
         background: id.clone(),
+        home_theme: "geada".into(),
         ..Default::default()
     };
     preferences.sanitize();
@@ -77,7 +78,7 @@ fn generated_ids_are_safe_and_selection_survives_preferences_reload() {
         assert!(!valid_id(invalid));
         preferences.background = invalid.into();
         preferences.sanitize();
-        assert_eq!(preferences.background, "midnight");
+        assert_eq!(preferences.background, crate::model::DEFAULT_BACKGROUND);
     }
 }
 

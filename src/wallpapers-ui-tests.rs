@@ -45,9 +45,22 @@ fn theme_wallpapers_include_midnight_and_removed_selections_migrate() {
     assert!(preferences.wallpaper_cycle);
 }
 
+/// A TV with a chosen theme that kept only the Midnight bundled background.
+fn only_midnight() -> State {
+    let mut state = ready();
+    state.preferences.home_theme = "geada".into();
+    state.preferences.background = "midnight".into();
+    state.preferences.deleted_backgrounds = BACKGROUNDS
+        .iter()
+        .filter(|(id, _)| *id != "midnight")
+        .map(|(id, _)| (*id).into())
+        .collect();
+    state
+}
+
 #[test]
 fn midnight_only_rotation_waits_for_uploaded_backgrounds() {
-    let mut state = ready();
+    let mut state = only_midnight();
     assert_eq!(state.background_count(), 1);
     state.preferences.wallpaper_cycle = true;
     assert!(!state.cycle_wallpaper(100));
@@ -187,7 +200,7 @@ fn cycling_button_toggles_on_off_without_opening_a_page_or_moving_controls() {
 
 #[test]
 fn gradient_toggle_is_saved_stable_and_switches_bundled_and_uploaded_images() {
-    let mut state = ready();
+    let mut state = only_midnight();
     state.open(2);
     state.section = 1;
     state.focus = Target::WallpaperGradient;
@@ -264,7 +277,7 @@ fn gradient_toggle_is_saved_stable_and_switches_bundled_and_uploaded_images() {
 
 #[test]
 fn cycling_uses_all_uploaded_ids_but_not_deleted_or_pending_deletion_entries() {
-    let mut state = ready();
+    let mut state = only_midnight();
     state.preferences.reduced_motion = true;
     let first = custom(1);
     let second = custom(2);
@@ -289,7 +302,7 @@ fn cycling_uses_all_uploaded_ids_but_not_deleted_or_pending_deletion_entries() {
 
 #[test]
 fn automatic_changes_survive_saves_and_restart_and_manual_selection_resets_time() {
-    let mut state = ready();
+    let mut state = only_midnight();
     state.set_wallpapers(vec![custom(1), custom(2)]);
     state.preferences.wallpaper_cycle = true;
     state.preferences.wallpaper_changed = 100;
@@ -340,11 +353,15 @@ fn obsolete_splash_preference_is_ignored_without_changing_wallpaper() {
 #[test]
 fn former_exclusions_are_ignored_and_only_the_on_off_state_is_saved() {
     let preferences: Preferences = serde_json::from_value(serde_json::json!({
-        "wallpaper_cycle": "hourly", "wallpaper_skip": ["san-francisco"], "background": "dunes"
+        "wallpaper_cycle": "hourly", "wallpaper_skip": ["san-francisco"], "background": "dunes",
+        "home_theme": "geada"
     }))
     .unwrap();
     let mut state = State::new(preferences);
     state.preferences.sanitize();
+    assert_eq!(state.preferences.background, crate::model::DEFAULT_BACKGROUND);
+    state.preferences.deleted_backgrounds = only_midnight().preferences.deleted_backgrounds;
+    state.preferences.background = "midnight".into();
     state.set_wallpapers(vec![custom(1)]);
     assert!(state.preferences.wallpaper_cycle);
     assert!(state.cycle_wallpaper(100));
@@ -592,7 +609,7 @@ fn scrolled_backgrounds_cannot_capture_upload_or_sidebar_pointer_hits() {
     );
     assert_eq!(state.hit_test(&gallery, 1000., 200.), None);
     assert_eq!(
-        state.hit_test(&gallery, 300., 448.),
+        state.hit_test(&gallery, 300., 536.),
         Some(Target::Sidebar(1))
     );
     assert_eq!(
@@ -629,7 +646,7 @@ fn remote_background_focus_stays_below_the_fixed_upload_action() {
 
 #[test]
 fn custom_gallery_navigation_reveals_whole_cards_in_incomplete_rows() {
-    let mut state = ready();
+    let mut state = only_midnight();
     state.open(2);
     state.section = 1;
     state.set_wallpapers((1..=10).map(custom).collect());
@@ -658,6 +675,8 @@ fn custom_gallery_navigation_reveals_whole_cards_in_incomplete_rows() {
 #[test]
 fn upload_discovery_does_not_apply_and_custom_selection_uses_immutable_paths() {
     let mut state = ready();
+    state.preferences.home_theme = "geada".into();
+    state.preferences.background = "midnight".into();
     state.open(2);
     state.section = 1;
     let item = custom(1);
@@ -690,7 +709,7 @@ fn upload_discovery_does_not_apply_and_custom_selection_uses_immutable_paths() {
     assert_eq!(restored.preferences.background, item.id);
     // Missing uploads fall back without overwriting the saved selection.
     assert!(
-        matches!(&scene(&restored).draw[0], Draw::Image(path, ..) if path.ends_with("wallpapers/midnight.jpg"))
+        matches!(&scene(&restored).draw[0], Draw::Image(path, ..) if path.ends_with("wallpapers/geada.jpg"))
     );
     restored.set_wallpapers(vec![item.clone()]);
     assert!(matches!(&scene(&restored).draw[0], Draw::Image(path, ..) if path == &item.image()));
@@ -800,6 +819,8 @@ fn selected_background_has_no_delete_action_and_rejects_forced_confirmation() {
 #[test]
 fn every_unselected_bundled_background_can_be_removed_and_stays_removed_after_reload() {
     let mut state = ready();
+    state.preferences.home_theme = "geada".into();
+    state.preferences.background = "midnight".into();
     let selected = custom(1);
     state.set_wallpapers(vec![selected.clone()]);
     state.preferences.background = selected.id.clone();
@@ -835,6 +856,8 @@ fn every_unselected_bundled_background_can_be_removed_and_stays_removed_after_re
 #[test]
 fn uploaded_deletion_is_single_flight_handles_failures_and_keeps_unrelated_focus() {
     let mut state = ready();
+    state.preferences.home_theme = "geada".into();
+    state.preferences.background = "midnight".into();
     state.open(2);
     state.section = 1;
     let lake = custom(1);
@@ -878,7 +901,7 @@ fn uploaded_deletion_is_single_flight_handles_failures_and_keeps_unrelated_focus
 
 #[test]
 fn filtered_bundled_entries_do_not_misidentify_custom_thumbnails_or_popup_parents() {
-    let mut state = ready();
+    let mut state = only_midnight();
     state.open(2);
     state.section = 1;
     state.preferences.deleted_backgrounds = BACKGROUNDS

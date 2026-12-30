@@ -37,6 +37,45 @@ impl State {
             })
             .map(|m| &m.release)
     }
+    fn matched_recent(
+        &self,
+        recent: &crate::iptv_search::IptvRecent,
+    ) -> Option<&crate::streaming_novidades::StreamingRelease> {
+        let Some(ep) = &recent.episode else {
+            return self.matched_movie(recent);
+        };
+        if ep.series_id.is_empty() {
+            return None;
+        }
+        self.novidades_matched
+            .iter()
+            .find(|m| {
+                m.iptv_id == ep.series_id
+                    && m.release.media_type == crate::streaming_novidades::ReleaseMediaType::Series
+            })
+            .map(|m| &m.release)
+    }
+
+    // The renderer and the downloader must agree on every fallback, including
+    // the IPTV cover when the weekly poster exists but cannot be downloaded.
+    pub fn recent_keys(
+        &self,
+        i: usize,
+        item: &crate::iptv_search::IptvRecent,
+    ) -> impl Iterator<Item = String> {
+        [
+            self.recent_art[i].key.clone(),
+            item.icon.as_deref().and_then(crate::tmdb_images::key),
+            self.matched_recent(item).and_then(|r| r.poster_key.clone()),
+            item.icon
+                .as_deref()
+                .filter(|icon| crate::tmdb_images::key(icon).is_none())
+                .and_then(crate::tmdb_images::cover_key),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     pub fn cinema_tick(&mut self, foreground: bool, webos: bool) {
         if self.movie_theme() || self.preferences.home_theme == "pulso" {
             let active = foreground
@@ -80,7 +119,7 @@ impl State {
                 } else {
                     "movie-card"
                 };
-                let matched = self.matched_movie(r);
+                let matched = self.matched_recent(r);
                 let id = matched.and_then(|m| m.tmdb_id);
                 let title = matched.map_or_else(|| r.title.clone(), |m| m.title.clone());
                 self.dirty |= self.recent_art[i].resolve(
@@ -326,10 +365,20 @@ impl State {
             self.weekly.reset(&self.novidades_matched);
         }
     }
+    pub fn cinema_active_tab(&self) -> Target {
+        if matches!(self.preferences.home_theme.as_str(), "brasa" | "horizonte")
+            && !self.cinema_browse
+        {
+            Target::CinemaHome
+        } else {
+            Target::Nav(self.media.index())
+        }
+    }
+
     pub fn movie_rows(&self) -> Vec<Vec<Target>> {
         use Target::*;
         let mut tabs = vec![UniversalSearch, CinemaHome];
-        tabs.extend((0..5).map(Nav));
+        tabs.extend((0..MediaTab::ALL.len()).map(Nav));
         let tools = vec![
             HomeRecents,
             HomeFavorites,
@@ -346,7 +395,7 @@ impl State {
             .collect();
         match self.preferences.home_theme.as_str() {
             "coral" => {
-                deck.extend((0..5).map(Nav));
+                deck.extend((0..MediaTab::ALL.len()).map(Nav));
                 let mut side = vec![UniversalSearch];
                 side.extend(tools);
                 side.push(SettingsMenu);
@@ -423,7 +472,7 @@ impl State {
                 Right => r[(x + 1).min(r.len() - 1)].clone(),
                 Up if y == 0 => self.focus.clone(),
                 Up if y == 1 && !brasa => CinemaHome,
-                Up if y == 2 && brasa => Nav(self.media.index()),
+                Up if y == 2 && brasa => self.cinema_active_tab(),
                 Up => CinemaHero,
                 Down if y == 2 => shelf.unwrap_or_else(|| self.focus.clone()),
                 Down if y == 1 && brasa => rows[2][x.saturating_sub(1).min(3)].clone(),

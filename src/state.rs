@@ -367,7 +367,7 @@ pub enum TextField {
     IptvPassword,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Direction {
     Up,
     Down,
@@ -430,7 +430,7 @@ pub struct IptvSearchState {
     pub loading: bool,
     pub error: Option<String>,
     pub results: Vec<crate::iptv_search::IptvSearchItem>,
-    /// Set when a TMDB card opened the search: the first result takes focus once it arrives.
+    /// A submitted query focuses its first result unless the user has moved away.
     pub focus_first: bool,
     /// The overlay lists the blue-button recents instead of search results.
     pub recents: bool,
@@ -495,6 +495,12 @@ fn iptv_search_config(preferences: &Preferences) -> crate::iptv_search::IptvSear
         password: preferences.iptv_password.clone(),
     }
 }
+
+/// Pause before asking the streaming platforms again after a failed refresh.
+const NOVIDADES_REFETCH: Duration = Duration::from_secs(120);
+
+/// Pause before asking the IPTV catalog again after a failed Novidades cross-match.
+const NOVIDADES_RETRY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 20_000 });
 
 /// Cards per TMDB rail: the six slots of a 4×2 rail.
 /// The LG system keyboard on the TV never delivers keys or text to Luma (the panel keeps the
@@ -695,10 +701,14 @@ pub struct State {
     pub novidades_error: Option<String>,
     pub novidades_last_updated_secs: Option<u64>,
     novidades_fetched_at: Option<Instant>,
+    /// After a failed refresh: when to ask the platforms again, instead of 24h later.
+    novidades_refetch_at: Option<Instant>,
     novidades_manual_at: Option<u64>,
-    novidades_visible: bool,
+    pub(crate) novidades_visible: bool,
     novidades_needs_cross: bool,
     novidades_cross_inflight: bool,
+    /// Set after a failed cross-match (no network yet at power-on, provider down): when to retry.
+    novidades_retry_at: Option<Instant>,
     novidades_last_iptv: Option<crate::iptv_search::IptvSearchConfig>,
     novidades_cache_dir: Option<std::path::PathBuf>,
     pub online_wp_service: crate::online_wallpapers::OnlineWallpaperService,
@@ -841,10 +851,12 @@ impl State {
             novidades_error: None,
             novidades_last_updated_secs: None,
             novidades_fetched_at: None,
+            novidades_refetch_at: None,
             novidades_manual_at: None,
             novidades_visible: true,
             novidades_needs_cross: false,
             novidades_cross_inflight: false,
+            novidades_retry_at: None,
             novidades_last_iptv: None,
             novidades_cache_dir: None,
             online_wp_service: crate::online_wallpapers::OnlineWallpaperService::new(),
@@ -1428,12 +1440,13 @@ impl State {
         }
         if self.preferences.home_theme == "brasa" && self.page == Page::Home && !self.cinema_browse
         {
-            keys.extend(self.recent_art.iter().filter_map(|a| a.key.clone()));
-            keys.extend(self.iptv_recent_rows().iter().take(5).filter_map(|r| {
-                self.matched_movie(r)
-                    .and_then(|m| m.poster_key.clone())
-                    .or_else(|| r.icon.as_deref().and_then(crate::tmdb_images::key))
-            }));
+            for (i, item) in self.iptv_recent_rows().iter().take(5).enumerate() {
+                for key in self.recent_keys(i, item) {
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+            }
         }
         if let Some(key) = self.cinema_image() {
             keys.push(key);
@@ -1646,13 +1659,16 @@ impl State {
         // 1. Poll background streaming release fetcher (JustWatch BR + TMDB fallback)
         while let Ok(reply) = self.novidades_service.try_recv() {
             self.novidades_loading = false;
-            self.novidades_fetched_at = Some(Instant::now());
+            let failed = reply.as_ref().map_or(true, |res| res.retry);
+            self.novidades_fetched_at = (!failed).then(Instant::now);
+            self.novidades_refetch_at = failed.then(|| Instant::now() + NOVIDADES_REFETCH);
             match reply {
                 Ok(res) => {
+                    let fresh = self.novidades_releases != res.releases;
                     self.novidades_releases = res.releases;
                     self.novidades_last_updated_secs = Some(res.fetched_at_secs);
                     self.novidades_error = None;
-                    self.novidades_needs_cross = true;
+                    self.novidades_needs_cross |= fresh;
                 }
                 Err(err) => {
                     // Keep last valid results when an API is unavailable
@@ -1668,6 +1684,9 @@ impl State {
         let should_fetch = has_iptv
             && self.novidades_visible
             && !self.novidades_loading
+            && self
+                .novidades_refetch_at
+                .is_none_or(|at| Instant::now() >= at)
             && self
                 .novidades_fetched_at
                 .is_none_or(|t| t.elapsed() >= crate::streaming_novidades::REFRESH_INTERVAL);
@@ -1693,6 +1712,16 @@ impl State {
             }
         }
 
+        // A failed cross-match runs again while Home is visible, never during IPTV playback.
+        if self.novidades_visible
+            && self
+                .novidades_retry_at
+                .is_some_and(|at| Instant::now() >= at)
+        {
+            self.novidades_retry_at = None;
+            self.novidades_needs_cross = true;
+        }
+
         if self.novidades_needs_cross
             && !self.novidades_cross_inflight
             && !self.novidades_releases.is_empty()
@@ -1700,14 +1729,29 @@ impl State {
         {
             self.novidades_needs_cross = false;
             self.novidades_cross_inflight = true;
-            let _ = self.iptv_search_service.request_cross_match(
+            let sent = self.iptv_search_service.request_cross_match(
                 0,
                 self.novidades_releases.clone(),
                 iptv_config.clone(),
             );
+            if sent.is_err() {
+                self.novidades_cross_failed();
+            }
         }
 
         changed
+    }
+
+    /// The releases are still being matched with the IPTV catalog, or wait for another attempt.
+    pub fn novidades_crossing(&self) -> bool {
+        self.novidades_needs_cross
+            || self.novidades_cross_inflight
+            || self.novidades_retry_at.is_some()
+    }
+
+    fn novidades_cross_failed(&mut self) {
+        self.novidades_cross_inflight = false;
+        self.novidades_retry_at = Some(Instant::now() + NOVIDADES_RETRY);
     }
 
     fn tmdb_rails_can_move(&self, visible: bool) -> bool {
@@ -1993,6 +2037,10 @@ impl State {
         let mut changed = self.novidades_tick(&config);
         changed |= self.sync_tmdb_catalog(&config);
         while let Ok(reply) = self.iptv_search_service.try_recv() {
+            if reply.cross_failed {
+                self.novidades_cross_failed();
+                continue;
+            }
             if let Some(matched) = reply.matched_novidades {
                 self.novidades_cross_inflight = false;
                 if reply.config == config {
@@ -2032,16 +2080,21 @@ impl State {
                     self.iptv_search.error = Some(error);
                 }
             }
-            if std::mem::take(&mut self.iptv_search.focus_first)
-                && self.iptv_search.open
-                && !self.iptv_search.results.is_empty()
-                && self.focus == Target::UniversalSearch
-            {
-                self.focus = Target::IptvResult(0);
-            }
+            self.focus_search_reply();
             changed = true;
         }
         changed
+    }
+
+    pub(crate) fn focus_search_reply(&mut self) {
+        if std::mem::take(&mut self.iptv_search.focus_first)
+            && self.iptv_search.open
+            && self.overlay.is_none()
+            && !self.iptv_search.results.is_empty()
+            && self.focus == Target::UniversalSearch
+        {
+            self.focus = Target::IptvResult(0);
+        }
     }
 
     /// Resolves a TMDB or recent episode in the IPTV account on the worker. The reply queues the
@@ -2677,7 +2730,8 @@ impl State {
             self.focus = Target::Sidebar(0);
         }
         self.drawer_updated = Instant::now();
-        if self.preferences.reduced_motion {
+        // The settings strip must stay anchored even if the apps drawer was still moving.
+        if self.preferences.reduced_motion || self.settings_with_dock() {
             self.drawer_visibility = if self.page == Page::Apps { 1. } else { 0. };
         }
         self.dirty = true;
@@ -2804,12 +2858,13 @@ impl State {
         apps
     }
 
-    pub fn station_settings(&self) -> bool {
-        self.page == Page::Settings && self.preferences.home_theme == "estacao"
+    pub fn settings_with_dock(&self) -> bool {
+        self.page == Page::Settings
+            && matches!(self.preferences.home_theme.as_str(), "estacao" | "mare")
     }
 
     fn content_bottom(&self) -> f32 {
-        if self.station_settings() {
+        if self.settings_with_dock() {
             self.dock_y() - 48.
         } else {
             1080.
@@ -2852,7 +2907,9 @@ impl State {
     // Use one geometry for painting, remote navigation, pointer hits and scrolling.
     pub fn dock_pitch_for(&self, count: usize) -> f32 {
         let n = count.clamp(1, HOME_DOCK_SLOTS) as f32;
-        if self.page == Page::Home && self.preferences.home_theme != "geada" {
+        if (self.page == Page::Home || self.settings_with_dock())
+            && self.preferences.home_theme != "geada"
+        {
             // Keep 116px for Apps and at least 560px for the quick actions.
             HOME_TILE_PITCH.min((1040. + 24.) / n)
         } else {
@@ -3643,6 +3700,40 @@ impl State {
             && self.favorites_direction(direction)
         {
             return vec![];
+        }
+        if self.iptv_search.open && !self.iptv_search.recents {
+            use Direction::*;
+            use Target::*;
+            if matches!(self.overlay, Some(Overlay::Keyboard))
+                && self.keyboard_field == TextField::IptvSearch
+            {
+                self.focus = match (&self.focus, direction) {
+                    (Key(i), Left) if i % 10 > 0 => Key(i - 1),
+                    (Key(i), Right) if i % 10 < 9 => Key(i + 1),
+                    (Key(i), Up) if *i >= 10 => Key(i - 10),
+                    (Key(_), Up) => CloseDialog,
+                    (CloseDialog, Down) => Key(9),
+                    (Key(i), Down) if *i + 10 < KEYS.len() => Key(i + 10),
+                    (Key(_), Down) => Key(KEYS.len() - 1),
+                    _ => self.focus.clone(),
+                };
+                return vec![];
+            }
+            if self.overlay.is_none() {
+                let count = self.iptv_search.results.len().min(8);
+                self.focus = match (&self.focus, direction) {
+                    (UniversalSearch, Right) => IptvProfile,
+                    (IptvProfile, Left) => UniversalSearch,
+                    (UniversalSearch | IptvProfile, Up) => IptvSearchClose,
+                    (IptvSearchClose, Down | Left) => UniversalSearch,
+                    (UniversalSearch | IptvProfile, Down) if count > 0 => IptvResult(0),
+                    (IptvResult(0), Up) => UniversalSearch,
+                    (IptvResult(i), Up) => IptvResult(i - 1),
+                    (IptvResult(i), Down) if *i + 1 < count => IptvResult(i + 1),
+                    _ => self.focus.clone(),
+                };
+                return vec![];
+            }
         }
         if self.overlay.is_none() && self.tmdb_detail_direction(direction, controls) {
             return vec![];
@@ -5474,6 +5565,7 @@ impl State {
         match self.keyboard_field {
             TextField::IptvSearch => {
                 let query = std::mem::take(&mut self.input_name);
+                self.iptv_search.focus_first = true;
                 self.search_iptv_catalog(query);
                 return vec![];
             }
@@ -5939,8 +6031,8 @@ impl State {
             Target::UniversalSearch => {
                 self.iptv_search.open = true;
                 self.iptv_search.recents = false;
-                self.input_name = self.iptv_search.query.clone();
                 self.open_keyboard(TextField::IptvSearch);
+                self.input_name = self.iptv_search.query.clone();
             }
             Target::IptvSearchClose => {
                 self.iptv_search.open = false;
@@ -6074,7 +6166,7 @@ impl State {
                         id: item.id.clone(),
                         extension: item.extension.clone(),
                         episode: None,
-                        icon: None,
+                        icon: item.image.clone(),
                     });
                 }
                 // The LG-IPTV app's own deep links: play_movie resolves the stream from its saved

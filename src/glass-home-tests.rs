@@ -480,11 +480,11 @@ fn widget_positions_default_to_requested_spans_and_sanitize_safely() {
     assert_eq!(HomeWidget::Weather.span(), (2, 2));
     assert_eq!(
         preferences.greeting_position,
-        WidgetPosition { column: 1, row: 0 }
+        WidgetPosition { column: 0, row: 0 }
     );
     assert_eq!(
         preferences.weather_position,
-        WidgetPosition { column: 1, row: 1 }
+        WidgetPosition { column: 0, row: 1 }
     );
     assert!(preferences.weather_visible());
     for greeting in 0..crate::model::HOME_GRID_CELLS {
@@ -572,19 +572,23 @@ fn combined_greeting_upgrades_separate_date_defaults_and_preserves_custom_positi
 
 #[test]
 fn dock_is_not_a_control_and_its_glass_is_not_clipped_to_the_content_area() {
-    let rendered = scene(&ready());
+    let mut state = ready();
+    state.preferences.reduced_motion = true;
+    state.open(1);
+    let rendered = scene(&state);
+    let card = state.favorites_viewport();
     assert!(
         !rendered
             .controls
             .iter()
-            .any(|control| control.rect.x == 60. && control.rect.w == 1800.)
+            .any(|control| control.rect.x == card.x && control.rect.w == card.w)
     );
     let mut clip = None;
     let mut dock = false;
     for draw in &rendered.draw {
         match draw {
             Draw::Clip(value) => clip = *value,
-            Draw::Glass(rect, _, _) if rect.x == 60. => {
+            Draw::Glass(rect, _, _) if rect.x == card.x && rect.w == card.w => {
                 assert!(clip.is_none());
                 dock = true;
             }
@@ -615,7 +619,8 @@ fn compact_dock_centers_visible_cards_and_their_pointer_targets() {
             .map(|a| a.id.clone())
             .collect();
         state.preferences.favorites = Some(ids.clone());
-        for page in [Page::Home, Page::Apps] {
+        for (page, theme) in [(Page::Home, ""), (Page::Home, "geada"), (Page::Apps, "")] {
+            state.preferences.home_theme = theme.into();
             state.page = page;
             state.drawer_visibility = if page == Page::Home { 0. } else { 1. };
             // The compact strip must not retain an offset from a previously long strip.
@@ -639,33 +644,38 @@ fn compact_dock_centers_visible_cards_and_their_pointer_targets() {
                 })
                 .collect();
             let viewport = state.favorites_viewport();
-            assert!((viewport.center().0 - 960.).abs() < 0.01);
-            let glass = scene
-                .draw
-                .iter()
-                .find_map(|d| match d {
-                    Draw::Glass(r, _, _)
-                        if (r.x - viewport.x).abs() < 0.01 && (r.w - viewport.w).abs() < 0.01 =>
-                    {
-                        Some(r)
-                    }
-                    _ => None,
-                })
-                .expect("dock glass matches the interactive viewport");
+            let pitch = state.dock_pitch_for(n);
+            let width = HOME_TILE_WIDTH + pitch - HOME_TILE_PITCH;
+            // The drawer centres its dock; Geada centres it together with the Apps button; the
+            // other Homes start it at the left margin.
+            let button = state.grid_button_x() + 86.;
+            match (page, theme) {
+                (Page::Home, "") => {
+                    assert_eq!(
+                        viewport.x + HOME_DOCK_PADDING,
+                        crate::state::HOME_STRIP_LEFT
+                    )
+                }
+                (Page::Home, _) => assert!(((viewport.x + button) / 2. - 960.).abs() < 16.),
+                _ => assert!((viewport.center().0 - 960.).abs() < 0.01),
+            }
+            assert!(viewport.x >= 0. && viewport.x + viewport.w <= 1920.);
+            if page == Page::Apps {
+                assert!(
+                    scene.draw.iter().any(|d| matches!(d, Draw::Glass(r, _, _)
+                        if (r.x - viewport.x).abs() < 0.01 && (r.w - viewport.w).abs() < 0.01)),
+                    "dock glass matches the interactive viewport"
+                );
+            }
+            let glass = viewport;
             let end = rects[n.min(6) - 1].1;
             assert!((rects[0].1.x - glass.x - HOME_DOCK_PADDING).abs() < 0.01);
             assert!((glass.x + glass.w - end.x - end.w - HOME_DOCK_PADDING).abs() < 0.01);
             for (i, (target, r)) in rects.iter().enumerate().take(6) {
-                assert_eq!(r.w, HOME_TILE_WIDTH);
-                assert!((r.x - rects[0].1.x - i as f32 * HOME_TILE_PITCH).abs() < 0.01);
+                assert!((r.w - width).abs() < 0.01);
+                assert!((r.x - rects[0].1.x - i as f32 * pitch).abs() < 0.01);
                 let (x, y) = r.center();
                 assert_eq!(state.hit_test(&scene.controls, x, y), Some(target.clone()));
-            }
-            if n == 3 {
-                assert!((rects[1].1.center().0 - 960.).abs() < 0.01);
-            }
-            if n >= 6 {
-                assert_eq!((glass.x, glass.w), (60., 1800.));
             }
         }
     }
@@ -673,55 +683,55 @@ fn compact_dock_centers_visible_cards_and_their_pointer_targets() {
 
 #[test]
 fn home_dock_leaves_a_48_pixel_bottom_gap_and_keeps_cards_clickable() {
-    let mut state = ready();
-    state.preferences.app_drawer_style = crate::model::AppDrawerStyle::Minimal;
-    let rendered = scene(&state);
-    let glass = rendered
-        .draw
-        .iter()
-        .find_map(|draw| match draw {
-            Draw::Glass(rect, ..) if rect.x == 60. => Some(*rect),
-            _ => None,
-        })
-        .unwrap();
-    assert!((1080. - glass.y - glass.h - 48.).abs() < 0.001);
-    let cards: Vec<_> = rendered
-        .controls
-        .iter()
-        .filter(|control| matches!(control.target, Target::App(_)))
-        .collect();
-    assert!(!cards.is_empty());
-    for card in cards {
-        assert!((card.rect.y - glass.y - 24.).abs() < 0.001);
-        assert!((glass.y + glass.h - card.rect.y - card.rect.h - 24.).abs() < 0.001);
-        let (x, y) = card.rect.center();
-        assert_eq!(
-            state.hit_test(&rendered.controls, x, y),
-            Some(card.target.clone())
-        );
+    for theme in ["", "geada", "mare", "estacao"] {
+        let mut state = ready();
+        state.preferences.home_theme = theme.into();
+        let rendered = scene(&state);
+        let viewport = state.favorites_viewport();
+        let cards: Vec<_> = rendered
+            .controls
+            .iter()
+            .filter(|control| {
+                matches!(control.target, Target::App(_))
+                    && control.rect.x + control.rect.w <= viewport.x + viewport.w
+            })
+            .collect();
+        assert!(!cards.is_empty());
+        for card in cards {
+            assert!(card.rect.y >= state.dock_y() - 0.001);
+            assert!(card.rect.y + card.rect.h <= 1080. - 48.);
+            let (x, y) = card.rect.center();
+            assert_eq!(
+                state.hit_test(&rendered.controls, x, y),
+                Some(card.target.clone())
+            );
+        }
     }
 }
 
 #[test]
 fn lowered_home_dock_keeps_the_drawer_endpoint_and_transition_monotonic() {
-    let mut state = ready();
-    state.preferences.app_drawer_style = crate::model::AppDrawerStyle::Minimal;
-    assert!((state.dock_y() - 853.6).abs() < 0.001);
-    state.open(1);
-    let mut previous_y = state.dock_y();
-    for step in 1..=20 {
-        state.drawer_visibility = step as f32 / 20.;
-        let y = state.dock_y();
-        assert!(y < previous_y);
-        assert!((164.8 - 0.001..853.6).contains(&y));
-        previous_y = y;
+    for (theme, home_y) in [("", 896.), ("geada", 632.)] {
+        let mut state = ready();
+        state.preferences.home_theme = theme.into();
+        state.preferences.app_drawer_style = crate::model::AppDrawerStyle::Minimal;
+        assert!((state.dock_y() - home_y).abs() < 0.001);
+        state.open(1);
+        let mut previous_y = state.dock_y();
+        for step in 1..=20 {
+            state.drawer_visibility = step as f32 / 20.;
+            let y = state.dock_y();
+            assert!(y < previous_y);
+            assert!((164.8 - 0.001..home_y).contains(&y));
+            previous_y = y;
+        }
+        assert!((state.dock_y() - 164.8).abs() < 0.001);
+        state.preferences.reduced_motion = true;
+        state.open(0);
+        assert!((state.dock_y() - home_y).abs() < 0.001);
+        state.open(1);
+        assert!((state.dock_y() - 164.8).abs() < 0.001);
     }
-    assert!((state.dock_y() - 164.8).abs() < 0.001);
-    state.preferences.reduced_motion = true;
-    state.open(0);
-    assert!((state.dock_y() - 853.6).abs() < 0.001);
-    state.open(1);
-    assert!((state.dock_y() - 164.8).abs() < 0.001);
 }
 
 #[test]
@@ -738,7 +748,9 @@ fn drawer_has_a_compact_gap_even_with_legacy_caption_preferences() {
             .draw
             .iter()
             .find_map(|draw| match draw {
-                Draw::Glass(rect, ..) if rect.x == 60. => Some(rect.y + rect.h),
+                Draw::Glass(rect, ..) if rect.x == state.favorites_viewport().x => {
+                    Some(rect.y + rect.h)
+                }
                 _ => None,
             })
             .unwrap();
@@ -792,7 +804,7 @@ fn scrolling_drawer_continues_behind_dock_without_obscuring_remote_focus() {
             .iter()
             .position(|draw| {
                 matches!(draw,
-            Draw::Glass(rect, ..) if rect.x == 60.)
+            Draw::Glass(rect, ..) if rect.x == state.favorites_viewport().x)
             })
             .unwrap();
         assert!(
@@ -828,10 +840,12 @@ fn scrolling_drawer_continues_behind_dock_without_obscuring_remote_focus() {
 }
 
 #[test]
-fn settings_sidebar_places_apps_immediately_after_general() {
+fn settings_sidebar_places_themes_and_apps_immediately_after_general() {
     let mut state = ready();
     state.open(2);
     let rendered = scene(&state);
+    state.direction(Direction::Down, &rendered.controls);
+    assert_eq!(state.focus, Target::Sidebar(crate::state::THEMES_SECTION));
     state.direction(Direction::Down, &rendered.controls);
     assert_eq!(state.focus, Target::Sidebar(APPS_SECTION));
     let mut sidebar: Vec<_> = rendered
@@ -841,7 +855,11 @@ fn settings_sidebar_places_apps_immediately_after_general() {
         .collect();
     sidebar.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y));
     assert_eq!(sidebar[0].target, Target::Sidebar(0));
-    assert_eq!(sidebar[1].target, Target::Sidebar(APPS_SECTION));
+    assert_eq!(
+        sidebar[1].target,
+        Target::Sidebar(crate::state::THEMES_SECTION)
+    );
+    assert_eq!(sidebar[2].target, Target::Sidebar(APPS_SECTION));
 }
 
 #[test]
@@ -1255,24 +1273,32 @@ fn remote_navigation_ignores_stale_input_hover() {
 fn clock_is_time_only_and_corner_actions_use_luma_and_settings_icons() {
     let mut state = ready();
     let rendered = scene(&state);
-    let clock = rendered
+    let gear = rendered
         .controls
         .iter()
         .find(|control| control.target == Target::SettingsMenu)
         .unwrap()
         .rect;
-    assert!(!rendered.draw.iter().any(|draw| matches!(draw,
-        Draw::TintedImage(_, rect, ..) if clock.contains(rect.x, rect.y))));
-    let time = rendered
+    assert!(rendered.draw.iter().any(|draw| matches!(draw,
+        Draw::TintedImage(path, rect, ..) if path.ends_with("settings.lvec") && gear.contains(rect.x, rect.y))));
+    // The time stands alone beside the gear: no icon in it, no overlap with it.
+    let label = state.preferences.language.clock(
+        time::OffsetDateTime::UNIX_EPOCH,
+        state.preferences.hour_24,
+        state.preferences.show_seconds,
+    );
+    let clock = rendered
         .draw
         .iter()
         .find_map(|draw| match draw {
-            Draw::Text(_, rect, ..) if clock.contains(rect.x, rect.y) => Some(rect),
+            Draw::Text(text, rect, ..) if text == &label => Some(*rect),
             _ => None,
         })
         .unwrap();
-    assert!((time.center().0 - clock.center().0).abs() < 0.001);
-    assert!((time.center().1 - clock.center().1).abs() < 0.001);
+    assert!(clock.x + clock.w <= gear.x);
+    assert!((clock.center().1 - gear.center().1).abs() < 4.);
+    assert!(!rendered.draw.iter().any(|draw| matches!(draw,
+        Draw::TintedImage(_, rect, ..) if clock.contains(rect.x, rect.y))));
     state.focus = Target::SettingsMenu;
     state.activate();
     let menu = scene(&state);

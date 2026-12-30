@@ -14,7 +14,8 @@ pub struct Artwork {
     poster: String,
     language: String,
     pub key: Option<String>,
-    pending: Option<mpsc::Receiver<Option<String>>>,
+    /// Err: TMDB could not be reached. Ok(None): it answered and has no artwork for the title.
+    pending: Option<mpsc::Receiver<Result<Option<String>, ()>>>,
     retry: Option<Instant>,
     active: bool,
     refresh: Option<Instant>,
@@ -72,9 +73,12 @@ impl Artwork {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return changed,
                 result => {
-                    self.key = result.ok().flatten();
+                    // Right after power-on the network may not be up yet: ask again soon.
+                    let answered = matches!(result, Ok(Ok(_)));
+                    self.key = result.ok().and_then(Result::ok).flatten();
                     self.pending = None;
-                    self.retry = Some(Instant::now() + Duration::from_secs(300));
+                    let wait = if answered { 300 } else { 15 };
+                    self.retry = Some(Instant::now() + Duration::from_secs(wait));
                     return true;
                 }
             }
@@ -108,11 +112,11 @@ impl Artwork {
                         .rev()
                         .find(|(k, t, _)| k == &id && t.elapsed() < Duration::from_secs(1800))
                 {
-                    let _ = tx.send(Some(key.clone()));
+                    let _ = tx.send(Ok(Some(key.clone())));
                     return;
                 }
                 let result = search(&name, &poster, &lang, &api, source, season);
-                if let Some(key) = &result
+                if let Ok(Some(key)) = &result
                     && let Ok(mut cache) = MEMO.lock()
                 {
                     cache.retain(|(k, t, _)| k != &id && t.elapsed() < Duration::from_secs(1800));
@@ -169,6 +173,32 @@ fn match_show<'a>(title: &str, poster: &str, results: &'a [Value]) -> Option<&'a
     }
     Some(first)
 }
+/// For a shelf thumbnail: the highest-ranked exact title, whose year may differ by one (providers
+/// use the local release), or the only result when TMDB lists the title under another name.
+fn match_card<'a>(title: &str, results: &'a [Value]) -> Option<&'a Value> {
+    let key = series_match_key(title);
+    let year = title_year(title).and_then(|y| y.parse::<i32>().ok());
+    let near = |v: &Value, slack: i32| {
+        year.is_none_or(|y| {
+            v["first_air_date"]
+                .as_str()
+                .and_then(|d| d.get(..4)?.parse::<i32>().ok())
+                .is_some_and(|d| (d - y).abs() <= slack)
+        })
+    };
+    let exact = |v: &Value| {
+        ["name", "original_name"]
+            .iter()
+            .any(|k| v[*k].as_str().is_some_and(|n| series_match_key(n) == key))
+    };
+    [0, 1]
+        .into_iter()
+        .find_map(|slack| results.iter().find(|v| exact(v) && near(v, slack)))
+        .or_else(|| match results {
+            [only] if near(only, 1) => Some(only),
+            _ => None,
+        })
+}
 fn by_season(
     title: &str,
     season: u32,
@@ -204,6 +234,23 @@ fn search(
     token: &str,
     source: Option<(&str, Option<u32>)>,
     season: Option<u32>,
+) -> Result<Option<String>, ()> {
+    let unreachable = std::cell::Cell::new(false);
+    let found = search_with(title, poster, language, token, source, season, &unreachable);
+    if found.is_none() && unreachable.get() {
+        return Err(());
+    }
+    Ok(found)
+}
+
+fn search_with(
+    title: &str,
+    poster: &str,
+    language: &str,
+    token: &str,
+    source: Option<(&str, Option<u32>)>,
+    season: Option<u32>,
+    unreachable: &std::cell::Cell<bool>,
 ) -> Option<String> {
     let agent = ureq::Agent::config_builder()
         .https_only(true)
@@ -223,6 +270,12 @@ fn search(
         let bytes = agent
             .get(url.as_str())
             .call()
+            // An HTTP status is an answer; anything else means TMDB was not reached.
+            .map_err(|error| {
+                if !matches!(error, ureq::Error::StatusCode(_)) {
+                    unreachable.set(true);
+                }
+            })
             .ok()?
             .into_body()
             .with_config()
@@ -266,20 +319,7 @@ fn search(
                 if !card {
                     return None;
                 }
-                let key = series_match_key(title);
-                results
-                    .iter()
-                    .find(|v| {
-                        ["name", "original_name"]
-                            .iter()
-                            .any(|k| v[*k].as_str().is_some_and(|n| series_match_key(n) == key))
-                            && title_year(title).is_none_or(|y| {
-                                v["first_air_date"]
-                                    .as_str()
-                                    .is_some_and(|d| d.starts_with(y))
-                            })
-                    })
-                    .cloned()
+                match_card(title, &results).cloned()
             })?
     };
     if card {
@@ -328,6 +368,31 @@ mod tests {
         );
     }
     #[test]
+    fn shelf_cards_accept_a_near_year_or_the_only_result() {
+        let data = serde_json::json!([{"name":"Jade","first_air_date":"2024-01-01"},{"name":"Jade","first_air_date":"2025-11-02"},{"name":"Outro","first_air_date":"2026-01-01"}]);
+        let data = data.as_array().unwrap();
+        let year = |title: &str| match_card(title, data).map(|v| v["first_air_date"].clone());
+        assert_eq!(year("Jade (2024)").unwrap(), "2024-01-01");
+        assert_eq!(year("Jade (2026)").unwrap(), "2025-11-02");
+        assert!(year("Jade (2020)").is_none() && year("Big Mouth: Vingador").is_none());
+        // Alone, a translated name is the title that TMDB itself found.
+        assert!(match_card("Big Mouth: Vingador", &data[..1]).is_some());
+        assert!(match_card("Big Mouth: Vingador (2010)", &data[..1]).is_none());
+    }
+    #[test]
+    fn artwork_asks_again_soon_only_when_tmdb_was_not_reached() {
+        for (reply, wait) in [(Err(()), 15), (Ok(None), 300)] {
+            let mut art = Artwork::default();
+            art.update("A", "", "pt-BR", "", None);
+            let (tx, rx) = mpsc::channel();
+            art.pending = Some(rx);
+            tx.send(reply).unwrap();
+            assert!(art.update("A", "", "pt-BR", "", None));
+            let left = art.retry.unwrap() - Instant::now();
+            assert!(left <= Duration::from_secs(wait) && left > Duration::from_secs(wait - 5));
+        }
+    }
+    #[test]
     fn cinema_season_disambiguates_only_unique_editions() {
         let shows = serde_json::json!([{"name":"Example","id":1},{"name":"Example","id":2}]);
         let pick = |season| {
@@ -345,7 +410,7 @@ mod tests {
         a.key = Some("old".into());
         let (tx, rx) = mpsc::channel();
         a.pending = Some(rx);
-        tx.send(Some("late".into())).unwrap();
+        tx.send(Ok(Some("late".into()))).unwrap();
         assert!(a.update("B", "", "pt-BR", "", None));
         assert!(a.key.is_none() && a.pending.is_none());
         assert!(a.wants_history(true));
@@ -564,6 +629,52 @@ mod cinema_integration {
             iptv_image: None,
         }
     }
+    /// Power-on without network: the first catalog request fails, and the releases must still
+    /// appear once the provider answers, without restarting Luma.
+    #[test]
+    fn novidades_come_back_after_the_catalog_failed_once() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (attempt, client) in server.incoming().enumerate() {
+                let mut client = client.unwrap();
+                let mut request = [0; 2048];
+                let size = client.read(&mut request).unwrap();
+                let series = String::from_utf8_lossy(&request[..size]).contains("get_series");
+                let (status, body) = match (attempt < 2, series) {
+                    (true, _) => ("503 Unavailable", "{}"),
+                    (_, true) => ("200 OK", r#"[{"series_id":44,"name":"Serie Nova"}]"#),
+                    _ => ("200 OK", r#"[{"stream_id":7,"name":"Filme Novo"}]"#),
+                };
+                let _ = write!(
+                    client,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let mut state = State::new(Preferences {
+            iptv_server_url: format!("http://{address}"),
+            iptv_username: "u".into(),
+            iptv_password: "p".into(),
+            ..Default::default()
+        });
+        state.novidades_loading = true; // no real release request from the test
+        state.novidades_visible = true;
+        state.novidades_releases =
+            vec![example("Serie Nova", "s", ReleaseMediaType::Series, 0).release];
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut waited = false;
+        while state.novidades_matched.is_empty() {
+            assert!(std::time::Instant::now() < limit, "never retried");
+            state.iptv_search_tick();
+            waited |= state.novidades_crossing();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(waited && !state.novidades_crossing());
+        assert_eq!(state.novidades_matched[0].iptv_id, "44");
+    }
     fn launch(state: &mut State) -> Value {
         state.focus = Target::CinemaHero;
         state
@@ -576,6 +687,30 @@ mod cinema_integration {
                 _ => None,
             })
             .unwrap()
+    }
+    #[test]
+    fn brasa_queues_series_poster_and_iptv_fallback() {
+        let mut state = State::new(Preferences {
+            home_theme: "brasa".into(),
+            ..Default::default()
+        });
+        let mut show = example("TV", "44", ReleaseMediaType::Series, 0);
+        show.release.poster_key = Some("weekly".into());
+        state.novidades_matched = vec![show];
+        state.preferences.iptv_recents = vec![crate::iptv_search::IptvRecent {
+            id: "999".into(),
+            title: "TV".into(),
+            extension: None,
+            icon: Some("/cover.jpg".into()),
+            episode: Some(crate::iptv_search::RecentEpisode {
+                series_id: "44".into(),
+                season: 1,
+                number: 2,
+            }),
+        }];
+        let keys = state.tmdb_poster_keys(true);
+        assert!(keys.contains(&"weekly".to_string()));
+        assert!(keys.contains(&tmdb_images::key("/cover.jpg").unwrap()));
     }
     #[test]
     fn movie_themes_filter_series_and_open_live() {

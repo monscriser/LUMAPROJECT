@@ -37,7 +37,9 @@ fn weather_icons(state: &State) -> Vec<Rect> {
         .iter()
         .filter_map(|draw| match draw {
             Draw::Image(path, rect, ..) | Draw::TintedImage(path, rect, ..)
-                if path.contains("ui-icons/weather-") || path.contains("weather/") =>
+                // The brightness quick action borrows the sun; it is not a weather reading.
+                if !path.contains("ui-icons/weather-sun")
+                    && (path.contains("ui-icons/weather-") || path.contains("weather/")) =>
             {
                 Some(*rect)
             }
@@ -109,7 +111,7 @@ fn icon_picker_matches_style_row_height_and_sidebar_keeps_only_the_last_three_le
             .iter()
             .filter_map(|draw| match draw {
                 Draw::Text(label, rect, ..)
-                    if rect.x >= 160. && rect.x < 564. && rect.y > 500. && rect.y < 574. =>
+                    if rect.x >= 160. && rect.x < 564. && rect.y > 584. && rect.y < 658. =>
                 {
                     Some(label.as_str())
                 }
@@ -381,8 +383,9 @@ fn selected_icon_and_location_settings_drive_every_layout_preview_and_home_size(
                         .iter()
                         .filter_map(|draw| match draw {
                             Draw::Image(path, ..) | Draw::TintedImage(path, ..)
-                                if path.contains("weather/")
-                                    || path.contains("ui-icons/weather-") =>
+                                if !path.contains("ui-icons/weather-sun")
+                                    && (path.contains("weather/")
+                                        || path.contains("ui-icons/weather-")) =>
                             {
                                 Some(path)
                             }
@@ -540,7 +543,7 @@ fn unset_weather_defaults_to_one_line_below_greeting_without_overwriting_saved_c
     assert_eq!(defaults.weather_style, WeatherStyle::OneLine);
     assert_eq!(
         defaults.weather_position,
-        WidgetPosition { column: 1, row: 1 }
+        WidgetPosition { column: 0, row: 1 }
     );
     assert_eq!(defaults.widget_span(HomeWidget::Weather), (2, 1));
     assert!(defaults.can_place_widget(HomeWidget::Weather, defaults.weather_position));

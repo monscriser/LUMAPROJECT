@@ -11,6 +11,12 @@ use std::{collections::HashMap, fs, path::Path};
 /// Where webOS keeps the localStorage of web apps on the TV.
 pub const LOCAL_STORAGE: &str = "/var/lib/wam/Default/Local Storage/leveldb";
 
+/// The executable only the native LG-IPTV has; the web version of the app does not ship it.
+pub const NATIVE_APP: &str = "/media/developer/apps/usr/palm/applications/com.sharktie.iptv/lgiptv";
+
+/// Where the native LG-IPTV keeps its data: one JSON file for each former localStorage key.
+pub const NATIVE_DATA: &str = "/media/developer/com.sharktie.iptv/dados";
+
 /// One write read from a table or a log: user key, sequence number, value (None when deleted).
 type Write = (Vec<u8>, u64, Option<Vec<u8>>);
 
@@ -51,6 +57,37 @@ pub struct IptvStore {
     pub favourites: Vec<String>,
     /// Most recently watched first.
     pub watched: Vec<Watched>,
+}
+
+/// Reads whichever LG-IPTV is installed: the native app's files, or the web app's localStorage,
+/// which stays behind, no longer updated, after the native app replaced the web one.
+pub fn read_installed(app: &Path, data: &Path, web: &Path) -> Result<IptvStore, String> {
+    if app.is_file() && data.is_dir() {
+        read_native(data)
+    } else {
+        read(web)
+    }
+}
+
+/// Reads the native app's values. The app replaces each file atomically, so none is half-written.
+fn read_native(folder: &Path) -> Result<IptvStore, String> {
+    let mut values = HashMap::new();
+    for entry in fs::read_dir(folder).map_err(|error| error.to_string())? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        if path.extension().is_none_or(|kind| kind != "json") {
+            continue;
+        }
+        // Only these keys matter here; the others include the account's credentials.
+        let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if matches!(name, "iptv_favourites" | "vod_progress") || name.starts_with("vod_covers_v1_")
+        {
+            let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            values.insert(name.as_bytes().to_vec(), text);
+        }
+    }
+    Ok(store_from_values(&values))
 }
 
 /// Reads the LG-IPTV values from a LevelDB folder.
@@ -96,6 +133,36 @@ fn store_from_values(values: &HashMap<Vec<u8>, String>) -> IptvStore {
         .and_then(|raw| serde_json::from_str::<Map<String, Value>>(raw).ok())
         .map(|map| map.values().filter_map(watched_item).collect())
         .unwrap_or_default();
+    // LGIPTV repairs missing covers separately from playback progress.
+    // Only use an unambiguous profile cache, never mix ids from different servers.
+    let mut caches = values
+        .iter()
+        .filter(|(key, _)| key.starts_with(b"vod_covers_v1_"));
+    if let Some((_, raw)) = caches.next()
+        && caches.next().is_none()
+        && let Ok(covers) = serde_json::from_str::<Map<String, Value>>(raw)
+    {
+        for item in &mut watched {
+            if item
+                .icon
+                .as_deref()
+                .and_then(crate::tmdb_images::key)
+                .is_some()
+            {
+                continue;
+            }
+            let id = match &item.episode {
+                Some(ep) => format!("s:{}", ep.series_id),
+                None => format!("m:{}", item.id),
+            };
+            if let Some(icon) = covers.get(&id).and_then(Value::as_str)
+                && (crate::tmdb_images::key(icon).is_some()
+                    || crate::tmdb_images::cover_key(icon).is_some())
+            {
+                item.icon = Some(icon.to_owned());
+            }
+        }
+    }
     watched.sort_by(|a, b| b.watched_at.cmp(&a.watched_at));
     IptvStore {
         favourites,
@@ -577,6 +644,67 @@ mod tests {
             episode_series_title(&bare).as_deref(),
             Some("Black Clover (2017)")
         );
+    }
+
+    #[test]
+    fn brasa_uses_series_cover_for_episode_without_icon() {
+        let mut values = HashMap::new();
+        values.insert(b"vod_progress".to_vec(), r#"{"e:8":{"type":"episode","id":"8","series_id":"31","series_name":"Series","season":1,"episode":2}}"#.into());
+        values.insert(
+            b"vod_covers_v1_xt:one".to_vec(),
+            r#"{"s:31":"https://image.tmdb.org/t/p/w500/series.jpg?v=2","m:8":"/wrong.jpg"}"#
+                .into(),
+        );
+        let store = store_from_values(&values);
+        assert_eq!(
+            crate::tmdb_images::key(store.watched[0].icon.as_ref().unwrap()),
+            crate::tmdb_images::key("/series.jpg")
+        );
+        // A provider's own cover is the last resort, so it is kept too.
+        values.insert(
+            b"vod_covers_v1_xt:one".to_vec(),
+            r#"{"s:31":"http://img.example/series.jpg"}"#.into(),
+        );
+        assert_eq!(
+            store_from_values(&values).watched[0].icon.as_deref(),
+            Some("http://img.example/series.jpg")
+        );
+        values.insert(b"vod_covers_v1_xt:two".to_vec(), "{}".into());
+        assert!(store_from_values(&values).watched[0].icon.is_none());
+    }
+
+    #[test]
+    fn the_native_app_files_win_over_the_web_storage_it_left_behind() {
+        let root = std::env::temp_dir().join(format!("luma-native-iptv-{}", std::process::id()));
+        let (app, data, web) = (root.join("lgiptv"), root.join("dados"), root.join("web"));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&web).unwrap();
+        fs::write(data.join("iptv_favourites.json"), r#"["12",7]"#).unwrap();
+        fs::write(data.join("iptv_favourites.tmp1"), "[").unwrap();
+        fs::write(
+            data.join("vod_progress.json"),
+            r#"{"m:3":{"type":"movie","id":3,"name":"Filme","pos":5,"dur":10,"ts":9}}"#,
+        )
+        .unwrap();
+
+        // Data without the native app installed (after going back to the web app) is ignored.
+        let old = read_installed(&app, &data, &web).unwrap();
+        assert!(old.favourites.is_empty() && old.watched.is_empty());
+
+        fs::write(&app, "").unwrap();
+        let store = read_installed(&app, &data, &web).unwrap();
+        assert_eq!(store.favourites, ["12", "7"]);
+        assert_eq!(store.watched[0].id, "3");
+
+        // Nothing starred yet: no favourites, and no error.
+        fs::remove_file(data.join("iptv_favourites.json")).unwrap();
+        assert!(
+            read_installed(&app, &data, &web)
+                .unwrap()
+                .favourites
+                .is_empty()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

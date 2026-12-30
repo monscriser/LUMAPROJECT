@@ -193,11 +193,7 @@ fn cinema_home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateT
                 Target::Nav(i - 1)
             };
             let r = Rect::new(nav.x + 8. + 166. * i as f32, 56., 166., 60.);
-            let selected = if state.cinema_browse {
-                i == state.media.index() + 1
-            } else {
-                i == 0
-            };
+            let selected = target == state.cinema_active_tab();
             let focused = state.focus == target;
             if selected || focused {
                 out.shape(r, 30., if focused { WHITE } else { c(0xffffff, 0.24) });
@@ -601,7 +597,7 @@ fn movie_controls(
                     .unwrap_or(("", "")),
             };
             let on = state.focus == *t;
-            let active = matches!(t,Nav(k) if *k==state.media.index());
+            let active = *t == state.cinema_active_tab();
             let card = y == 2 && !brasa;
             let radius = if r.w == r.h { r.w / 2. } else { 16. };
             if on {
@@ -701,22 +697,9 @@ fn movie_shelf(out: &mut Scene, state: &State, assets: &Assets) {
             );
             for (i, item) in rows.iter().take(5).enumerate() {
                 let r = Rect::new(96. + i as f32 * 350., 808., 325., 166.);
-                if let Some(key) = state.recent_art[i]
-                    .key
-                    .clone()
-                    .filter(|k| state.tmdb_posters.is_ready(k))
-                    .or_else(|| {
-                        state
-                            .matched_movie(item)
-                            .and_then(|m| m.poster_key.clone())
-                            .filter(|k| state.tmdb_posters.is_ready(k))
-                    })
-                    .or_else(|| {
-                        item.icon
-                            .as_deref()
-                            .and_then(crate::tmdb_images::key)
-                            .filter(|k| state.tmdb_posters.is_ready(k))
-                    })
+                if let Some(key) = state
+                    .recent_keys(i, item)
+                    .find(|k| state.tmdb_posters.is_ready(k))
                 {
                     out.cover_image(key, r, 15.);
                 } else {

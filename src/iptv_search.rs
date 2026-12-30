@@ -57,6 +57,8 @@ pub struct IptvSearchReply {
     pub episode: Option<Result<ResolvedEpisode, EpisodeMiss>>,
     /// Set only for a streaming novidades cross-match job.
     pub matched_novidades: Option<Vec<crate::streaming_novidades::MatchedNovidade>>,
+    /// A cross-match job whose catalog could not be loaded: the caller must ask again.
+    pub cross_failed: bool,
 }
 
 /// An episode the user picked on a TMDB card, named by its series title and numbers.
@@ -302,6 +304,7 @@ impl IptvSearchService {
                             result: Ok(Vec::new()),
                             episode: None,
                             matched_novidades: Some(catalog.releases.cross_match(releases)),
+                            cross_failed: false,
                         }
                     } else if let Some(request) = job.episode.as_ref() {
                         IptvSearchReply {
@@ -311,6 +314,7 @@ impl IptvSearchService {
                             result: Ok(Vec::new()),
                             episode: Some(resolve_episode(&agent, &job.config, &catalog.entries, request)),
                             matched_novidades: None,
+                            cross_failed: false,
                         }
                     } else {
                         IptvSearchReply {
@@ -320,6 +324,7 @@ impl IptvSearchService {
                             result: Ok(search(&catalog.entries, &job.query)),
                             episode: None,
                             matched_novidades: None,
+                            cross_failed: false,
                         }
                     };
                     if replies.send(reply).is_err() {
@@ -615,6 +620,7 @@ fn failed_reply(job: &Job, error: String) -> IptvSearchReply {
         result,
         episode,
         matched_novidades: None,
+        cross_failed: job.cross_releases.is_some(),
     }
 }
 

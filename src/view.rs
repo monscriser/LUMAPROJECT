@@ -570,11 +570,11 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
     match state.page {
         Page::Home => home(&mut out, state, assets, now),
         Page::Apps => library(&mut out, state, assets, now),
-        Page::Settings if state.station_settings() => {
+        Page::Settings if state.settings_with_dock() => {
             out.draw.push(Draw::Clip(Some(viewport)));
             settings(&mut out, state, assets);
             out.draw.push(Draw::Clip(None));
-            station_dock_preview(&mut out, state, assets);
+            settings_dock_preview(&mut out, state, assets);
         }
         Page::Settings => settings(&mut out, state, assets),
     }
@@ -619,7 +619,7 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
     if !state.cinema_home() {
         header(&mut out, state, assets, now);
     }
-    if state.iptv_search.open {
+    if state.iptv_search.open && !matches!(state.overlay, Some(Overlay::Keyboard)) {
         iptv_search_view(&mut out, state, assets);
     }
     if matches!(state.overlay, Some(Overlay::Inputs | Overlay::Settings)) {
@@ -1632,7 +1632,7 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
     favorites_dock(out, state, assets);
     if state.overlay.is_none() {
         dock_status_pills(out, state, assets);
-    } else if state.preferences.home_theme == "estacao"
+    } else if matches!(state.preferences.home_theme.as_str(), "mare" | "estacao")
         && matches!(state.overlay, Some(Overlay::Settings | Overlay::Inputs))
     {
         let count = out.controls.len();
@@ -1642,7 +1642,7 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
 }
 
 // Settings owns focus. Keep the Home strip visible without duplicating app targets.
-fn station_dock_preview(out: &mut Scene, state: &State, assets: &Assets) {
+fn settings_dock_preview(out: &mut Scene, state: &State, assets: &Assets) {
     let count = out.controls.len();
     let start = out.draw.len();
     favorites_dock(out, state, assets);
@@ -2008,7 +2008,10 @@ fn novidades_panel(out: &mut Scene, state: &State, assets: &Assets, cell: Rect) 
             } else {
                 "Configure your IPTV account in settings to see available releases."
             }
-        } else if state.novidades_loading || state.novidades_releases.is_empty() {
+        } else if state.novidades_loading
+            || state.novidades_releases.is_empty()
+            || state.novidades_crossing()
+        {
             if pt {
                 "Sincronizando novidades das plataformas com seu catálogo IPTV..."
             } else {
@@ -4971,7 +4974,11 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
             system_rows.extend([
                 (
                     21,
-                    language.t("iptvProfile"),
+                    if state.iptv_search.error.is_some() {
+                        language.t("iptvConfigure")
+                    } else {
+                        language.t("iptvProfile")
+                    },
                     "search",
                     Some(if state.preferences.iptv_server_url.is_empty() {
                         language.t("notConfigured")
@@ -5142,7 +5149,10 @@ fn iptv_search_view(out: &mut Scene, state: &State, assets: &Assets) {
     let close = Rect::new(1600., 158., 48., 48.);
     out.icon(assets, "close", close.inset(14.), WHITE);
     out.control(Target::IptvSearchClose, close, false);
-    let query = Rect::new(270., 236., 1320., 64.);
+    if state.focus == Target::IptvSearchClose {
+        out.ring(close, 24.);
+    }
+    let query = Rect::new(270., 236., 1110., 64.);
     out.glass(query, 18.);
     out.icon(
         assets,
@@ -5156,7 +5166,7 @@ fn iptv_search_view(out: &mut Scene, state: &State, assets: &Assets) {
         } else {
             &state.iptv_search.query
         },
-        Rect::new(334., 254., 1220., 30.),
+        Rect::new(334., 254., 1020., 30.),
         text(22., 450, -0.02),
         WHITE,
         false,
@@ -5191,17 +5201,7 @@ fn iptv_search_view(out: &mut Scene, state: &State, assets: &Assets) {
             c(0xf3ddbd, 1.),
             false,
         );
-        let r = Rect::new(270., 430., 280., 64.);
-        out.pill(r, state.focus == Target::IptvProfile, false);
-        out.text(
-            language.t("iptvConfigure"),
-            Rect::new(r.x + 16., r.y + 20., r.w - 32., 24.),
-            text(18., 550, -0.02),
-            WHITE,
-            true,
-        );
-        out.control(Target::IptvProfile, r, false);
-    } else if state.iptv_search.query.len() > 1 && state.iptv_search.results.is_empty() {
+    } else if state.iptv_search.query.chars().count() > 1 && state.iptv_search.results.is_empty() {
         out.text(
             language.t("iptvNoResults"),
             Rect::new(272., 340., 1200., 36.),
@@ -7045,6 +7045,7 @@ fn keyboard(out: &mut Scene, state: &State, assets: &Assets) {
             "Space" => language.t("space"),
             "Delete" => language.t("delete"),
             "Clear" => language.t("clear"),
+            "Done" if state.keyboard_field == TextField::IptvSearch => language.t("search"),
             "Done" => language.t("done"),
             _ => key,
         };
@@ -7238,9 +7239,9 @@ mod tests {
                             "{language:?}: {expected} wraps at {}px (needs {measured}px)",
                             rect.w
                         );
-                        assert_eq!(style.size, 24.);
+                        assert_eq!(style.size, 30.);
                         let button = scene.controls.last().unwrap().rect;
-                        assert_eq!(button.x + button.w, 1836.);
+                        assert_eq!(button.x + button.w, 1828.);
                         assert_eq!(button.h, 64.);
                     }
                 }
@@ -7400,7 +7401,7 @@ mod tests {
                     .iter()
                     .filter_map(|draw| match draw {
                         Draw::Text(label, rect, style, color, _)
-                            if (rect.y - 524.3).abs() < 0.001 =>
+                            if (rect.y - 608.3).abs() < 0.001 =>
                         {
                             Some((label, rect, style, color))
                         }
@@ -7418,7 +7419,7 @@ mod tests {
                     .iter()
                     .filter_map(|draw| match draw {
                         Draw::TintedImage(_, rect, _, _, color)
-                            if (rect.y - 527.8).abs() < 0.001 =>
+                            if (rect.y - 611.8).abs() < 0.001 =>
                         {
                             assert_eq!(color, parts[0].3);
                             Some(rect)
@@ -7439,22 +7440,24 @@ mod tests {
     }
 
     #[test]
-    fn station_settings_reserves_a_visible_noninteractive_dock() {
-        let assets = assets();
-        let mut state = State::new(Preferences::default());
-        state.preferences.home_theme = "estacao".into();
-        state.open(2);
-        assert!(state.station_settings());
-        let viewport = state.content_viewport();
-        assert!(viewport.y + viewport.h < state.dock_y() - 40.);
-        let dock = state.dock_viewport_for(2);
-        assert!(dock.y + dock.h >= state.dock_y() + 122.);
-        let mut scene = Scene::new();
-        settings(&mut scene, &state, &assets);
-        let before = (scene.draw.len(), scene.controls.len());
-        station_dock_preview(&mut scene, &state, &assets);
-        assert!(scene.draw.len() > before.0);
-        assert_eq!(scene.controls.len(), before.1);
+    fn settings_with_dock_reserves_a_visible_noninteractive_dock() {
+        for theme in ["estacao", "mare"] {
+            let assets = assets();
+            let mut state = State::new(Preferences::default());
+            state.preferences.home_theme = theme.into();
+            state.open(2);
+            assert!(state.settings_with_dock());
+            let viewport = state.content_viewport();
+            assert!(viewport.y + viewport.h < state.dock_y() - 40.);
+            let dock = state.dock_viewport_for(2);
+            assert!(dock.y + dock.h >= state.dock_y() + 122.);
+            let mut scene = Scene::new();
+            settings(&mut scene, &state, &assets);
+            let before = (scene.draw.len(), scene.controls.len());
+            settings_dock_preview(&mut scene, &state, &assets);
+            assert!(scene.draw.len() > before.0);
+            assert_eq!(scene.controls.len(), before.1);
+        }
     }
 
     #[test]
@@ -7700,7 +7703,7 @@ mod tests {
                 });
                 let now = OffsetDateTime::UNIX_EPOCH + time::Duration::hours(hour);
                 let mut rendered = Scene::new();
-                home_widgets(&mut rendered, &state, &assets, now);
+                classic_widgets(&mut rendered, &state, &assets, now);
                 for is_date in [true, false] {
                     let label = if is_date {
                         language.date(now)
@@ -7719,22 +7722,26 @@ mod tests {
                         .expect("The full localized widget label should fit without truncation");
                     let cell =
                         home_widget_rect(HomeWidget::Greeting, state.preferences.greeting_position);
-                    assert!(rect.x >= cell.x && rect.y >= cell.y);
+                    // The pair is centred in the cell and may use half of the 24px grid gap.
+                    assert!(rect.x >= cell.x && rect.y >= cell.y - 12.);
                     assert!(
-                        rect.x + rect.w <= cell.x + cell.w && rect.y + rect.h <= cell.y + cell.h
+                        rect.x + rect.w <= cell.x + cell.w
+                            && rect.y + rect.h <= cell.y + cell.h + 12.
                     );
                     assert_eq!(assets.lines(&label, style, rect.w), 1);
-                    assert!(rect.h + 0.001 >= style.size * style.line_height);
+                    // The date line ends before the greeting starts, 32.8px further down.
+                    let room = if is_date { 32.8 } else { rect.h + 0.001 };
+                    assert!(room >= style.size * style.line_height);
                     if is_date {
-                        assert_eq!(style.size, 18.4);
-                        assert_eq!(style.weight, 600);
-                        assert_eq!(style.tracking, 0.12);
+                        assert_eq!(style.size, 23.);
+                        assert_eq!(style.weight, 500);
+                        assert_eq!(style.tracking, 0.);
                     } else {
                         assert_eq!(style.weight, 500);
-                        assert_eq!(style.tracking, -0.065);
+                        assert_eq!(style.tracking, -0.045);
                         assert_eq!(style.line_height, 1.05);
                         if language == Language::En {
-                            assert_eq!(style.size, 90.4);
+                            assert_eq!(style.size, 108.);
                         }
                     }
                 }
@@ -7800,40 +7807,60 @@ mod tests {
         let assets = assets();
         for language in Language::ALL {
             for weather_style in crate::model::WeatherStyle::ALL {
-                let state = State::new(Preferences {
-                    language,
-                    weather_style,
-                    weather_location: None,
-                    ..Preferences::default()
-                });
-                let mut scene = Scene::new();
-                home_widgets(&mut scene, &state, &assets, OffsetDateTime::UNIX_EPOCH);
-                let label = language.t("setWeatherLocation");
-                let (rect, style) = scene
-                    .draw
-                    .iter()
-                    .find_map(|draw| match draw {
-                        Draw::Text(text, rect, style, ..) if text == label => Some((rect, style)),
-                        _ => None,
-                    })
-                    .expect("The full localized setup action must remain visible");
-                let cell =
-                    home_widget_rect(HomeWidget::Weather, state.preferences.weather_position);
-                assert!(rect.x >= cell.x && rect.y >= cell.y);
-                assert!(rect.x + rect.w <= cell.x + cell.w && rect.y + rect.h <= cell.y + cell.h);
-                assert!(style.size >= 24.);
-                assert!(
-                    rect.h
-                        >= assets.lines(label, *style, rect.w) as f32
-                            * style.size
-                            * style.line_height
-                );
-                assert!(
-                    scene
-                        .controls
+                for theme in ["mare", "geada"] {
+                    let state = State::new(Preferences {
+                        home_theme: theme.into(),
+                        language,
+                        weather_style,
+                        weather_location: None,
+                        ..Preferences::default()
+                    });
+                    let mut scene = Scene::new();
+                    let draw = if theme == "geada" {
+                        home_widgets
+                    } else {
+                        classic_widgets
+                    };
+                    draw(&mut scene, &state, &assets, OffsetDateTime::UNIX_EPOCH);
+                    let label = language.t("setWeatherLocation");
+                    let (rect, style) = scene
+                        .draw
                         .iter()
-                        .any(|control| control.target == Target::WeatherConfigure)
-                );
+                        .find_map(|draw| match draw {
+                            Draw::Text(text, rect, style, ..) if text == label => {
+                                Some((rect, style))
+                            }
+                            _ => None,
+                        })
+                        .expect("The full localized setup action must remain visible");
+                    // Geada centres the weather line under its large clock.
+                    let cell = if theme == "geada" {
+                        Rect::new(740., 372., 440., 58.)
+                    } else {
+                        configured_widget_rect(
+                            &state,
+                            HomeWidget::Weather,
+                            state.preferences.weather_position,
+                        )
+                    };
+                    assert!(rect.x >= cell.x && rect.y >= cell.y);
+                    assert!(
+                        rect.x + rect.w <= cell.x + cell.w && rect.y + rect.h <= cell.y + cell.h
+                    );
+                    assert!(style.size >= 24.);
+                    assert!(
+                        rect.h
+                            >= assets.lines(label, *style, rect.w) as f32
+                                * style.size
+                                * style.line_height
+                    );
+                    assert!(
+                        scene
+                            .controls
+                            .iter()
+                            .any(|control| control.target == Target::WeatherConfigure)
+                    );
+                }
             }
         }
     }
@@ -7856,7 +7883,7 @@ mod tests {
                 state.preferences.weather_position = position;
                 let mut rendered = Scene::new();
                 home(&mut rendered, &state, &assets, OffsetDateTime::UNIX_EPOCH);
-                let cell = home_widget_rect(HomeWidget::Weather, position);
+                let cell = configured_widget_rect(&state, HomeWidget::Weather, position);
                 let control = rendered
                     .controls
                     .iter()
@@ -7873,7 +7900,9 @@ mod tests {
                         .controls
                         .iter()
                         .filter(|control| matches!(control.target, Target::App(_)))
-                        .all(|control| control.rect.y == state.dock_y())
+                        .all(
+                            |control| (control.rect.center().1 - state.dock_y() - 61.).abs() < 0.01
+                        )
                 );
             }
         }
