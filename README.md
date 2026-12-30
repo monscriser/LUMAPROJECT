@@ -41,7 +41,7 @@
 
 ## Eight themes
 
-Open **Settings → Launcher settings → Themes**, choose with the arrows and press **OK**.
+Open **Settings → Launcher settings → Temas** (themes), choose with the arrows and press **OK**.
 
 | **Geada** | **Maré** |
 | --- | --- |
