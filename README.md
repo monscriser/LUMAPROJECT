@@ -1,6 +1,6 @@
 # MONSLUMA + LGIPTV
 
-<!-- MonsLuma 0.5.0 · LGIPTV 1.2.5 -->
+<!-- MonsLuma 0.5.1 · LGIPTV 1.2.6 -->
 
 **English** · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)
 
@@ -8,11 +8,11 @@
 
 **MonsLuma** replaces the home screen of rooted LG TVs with eight themes, recommendations and your last series one press away. **LGIPTV** is the matching player, now rewritten as a native app in Rust. They work together or separately.
 
-> **MonsLuma 0.5.0** lets you install and update LGIPTV directly from **Settings → System**, using the official repository feed. **LGIPTV 1.2.5** adds in-app updates from GitHub, easy **MonsServer** pairing via the phone QR Code, and fixes returning from Live TV via the yellow button.
+> **MonsLuma 0.5.1** lets you install and update LGIPTV directly from **Settings → System**, using the official repository feed with SHA-256 verification. **LGIPTV 1.2.6** adds in-app updates from GitHub, quick **MonsServer** pairing via the phone QR Code, a full server setup guide, and fixes returning from Live TV via the yellow button.
 >
 > No channels, playlists or accounts are included: you need your own IPTV service.
 
-[Download MonsLuma 0.5.0](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.monsluma_0.5.0_arm.ipk) · [Download LGIPTV 1.2.5](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.sharktie.iptv_1.2.5_arm.ipk) · [MonsServer guide](docs/MONS-SERVER.md) · [Release notes](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Report an issue](https://github.com/monscriser/LUMAPROJECT/issues)
+[Download MonsLuma 0.5.1](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.1/com.monsluma_0.5.1_arm.ipk) · [Download LGIPTV 1.2.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.1/com.sharktie.iptv_1.2.6_arm.ipk) · [MonsServer guide](docs/MONS-SERVER.md) · [Release notes](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Report an issue](https://github.com/monscriser/LUMAPROJECT/issues)
 
 <p align="center">
   <img src="docs/temas/horizonte.jpg" width="49%" alt="MonsLuma Horizonte theme with the last series and Continue button">
@@ -35,7 +35,8 @@
 | Player | Movies, series, live TV, guide, multiview, replay and Xtream or M3U sources |
 | Setup | QR Code: fill in your list on the phone, over the local network |
 | Skip intro | Community markers, plus it learns the range you set |
-| Sync | Optional, with your own [MonsServer](docs/MONS-SERVER.md) |
+| Sync | Optional, with your own [MonsServer](docs/MONS-SERVER.md) (QR Code pairing) |
+| Updates | Both MonsLuma and LGIPTV update from the official feed with SHA-256 checks |
 | Tested on | webOS 5.6 and webOS 10.3 |
 | Content | Not included |
 
@@ -98,7 +99,7 @@ The first screen appears in 0.5 to 0.7 s. In a 30-minute test, memory stayed bet
 4. In LGIPTV, open **Settings** and scan the QR Code to enter your list.
 5. For recommendations, enter your TMDB key in the launcher settings.
 
-> **Coming from the web version?** The Rust app uses the same ID and replaces it. Your list, favorites and progress are not carried over automatically. [Import them first (guide in Portuguese)](lgiptv-rust/docs/MIGRACAO.md) or set the app up again. The previous web version is still available in the [0.4.8 release](https://github.com/monscriser/LUMAPROJECT/releases/tag/v0.4.8).
+> **Coming from the web version?** The Rust app uses the same ID and replaces it. Your list, favorites and progress are not carried over automatically. [Import them first (guide in Portuguese)](lgiptv-rust/docs/MIGRACAO.md) or set the app up again via QR Code.
 
 <details>
 <summary><b>Cinema mode</b></summary>
@@ -122,6 +123,8 @@ Select **Brightness** and press **OK** until **Cinema** appears. Hold the red bu
 0.4.7 ── LGIPTV in Rust · new favorites · covers · weekly releases after boot
 0.4.8 ── chosen wallpaper kept on new installations
 0.4.9 ── HDMI on Horizonte · larger notices · LGIPTV episode history and new search
+0.5.0 ── install/update LGIPTV from MonsLuma · LGIPTV updater · MonsServer QR pairing & guide · yellow button Live TV fix
+0.5.1 ── webOS jail-safe updater · fast reopen after update · MonsServer URL normalization
 ```
 
 ## Known limits

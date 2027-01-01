@@ -1,6 +1,6 @@
 # MONSLUMA + LGIPTV
 
-<!-- MonsLuma 0.5.0 · LGIPTV 1.2.5 -->
+<!-- MonsLuma 0.5.1 · LGIPTV 1.2.6 -->
 
 [English](README.md) · **Português (Brasil)** · [Español](README.es.md)
 
@@ -8,11 +8,11 @@
 
 O **MonsLuma** troca a tela inicial de TVs LG com root por oito temas, recomendações e a sua última série a um toque. O **LGIPTV** é o player que acompanha, agora reescrito como app nativo em Rust. Os dois funcionam juntos ou separados.
 
-> **MonsLuma 0.5.0** permite instalar e atualizar o LGIPTV direto em **Configurações → Sistema**, usando o repositório oficial. O **LGIPTV 1.2.5** traz atualizações pelo repositório, pareamento fácil do **MonsServer** pelo QR Code do celular e corrige a volta do ao vivo pelo botão amarelo.
+> **MonsLuma 0.5.1** permite instalar e atualizar o LGIPTV direto em **Configurações → Sistema**, usando o repositório oficial com verificação SHA-256. O **LGIPTV 1.2.6** traz atualizações pelo próprio app, pareamento rápido do **MonsServer** pelo QR Code no celular, guia completo de instalação do servidor e corrige a volta do ao vivo pelo botão amarelo.
 >
 > Não inclui canais, listas ou contas: você precisa do seu próprio serviço de IPTV.
 
-[Baixar MonsLuma 0.5.0](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.monsluma_0.5.0_arm.ipk) · [Baixar LGIPTV 1.2.5](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.sharktie.iptv_1.2.5_arm.ipk) · [Guia do MonsServer](docs/MONS-SERVER.md) · [Notas da versão](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Relatar um problema](https://github.com/monscriser/LUMAPROJECT/issues)
+[Baixar MonsLuma 0.5.1](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.1/com.monsluma_0.5.1_arm.ipk) · [Baixar LGIPTV 1.2.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.1/com.sharktie.iptv_1.2.6_arm.ipk) · [Guia do MonsServer](docs/MONS-SERVER.md) · [Notas da versão](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Relatar um problema](https://github.com/monscriser/LUMAPROJECT/issues)
 
 <p align="center">
   <img src="docs/temas/horizonte.jpg" width="49%" alt="Tema Horizonte do MonsLuma com a última série e o botão Continuar">
@@ -35,7 +35,8 @@ O **MonsLuma** troca a tela inicial de TVs LG com root por oito temas, recomenda
 | Player | Filmes, séries, ao vivo, guia, multitela, replay e fontes Xtream ou M3U |
 | Configuração | QR Code: preencha a lista no celular, pela rede local |
 | Pular abertura | Marcações da comunidade, e o app aprende o trecho que você ajustar |
-| Sincronização | Opcional, com o seu próprio MonsServer |
+| Sincronização | Opcional, com o seu próprio [MonsServer](docs/MONS-SERVER.md) (pareamento pelo QR Code) |
+| Atualizações | MonsLuma e LGIPTV atualizam pelo repositório oficial com checagem SHA-256 |
 | Testado em | webOS 5.6 e webOS 10.3 |
 | Conteúdo | Não incluído |
 
@@ -98,7 +99,7 @@ A primeira tela aparece em 0,5 a 0,7 s. Em um teste de 30 minutos, a memória fi
 4. No LGIPTV, abra **Ajustes** e leia o QR Code para informar a sua lista.
 5. Para ter recomendações, informe a sua chave do TMDB nos ajustes do launcher.
 
-> **Vem da versão web?** O app em Rust usa o mesmo ID e entra no lugar dela. A lista, os favoritos e o progresso não passam sozinhos. [Importe antes](lgiptv-rust/docs/MIGRACAO.md) ou configure de novo. A versão web anterior continua disponível na [publicação da 0.4.8](https://github.com/monscriser/LUMAPROJECT/releases/tag/v0.4.8).
+> **Vem da versão web?** O app em Rust usa o mesmo ID e entra no lugar dela. A lista, os favoritos e o progresso não passam sozinhos. [Importe antes](lgiptv-rust/docs/MIGRACAO.md) ou configure de novo pelo QR Code.
 
 <details>
 <summary><b>Modo Cinema</b></summary>
@@ -122,6 +123,8 @@ Selecione **Brilho** e pressione **OK** até aparecer **Cinema**. Para restaurar
 0.4.7 ── LGIPTV em Rust · novos favoritos · capas · Novidades depois de ligar
 0.4.8 ── papel de parede escolhido continua em instalações novas
 0.4.9 ── HDMI no Horizonte · avisos maiores · histórico de episódios e busca nova no LGIPTV
+0.5.0 ── instalar/atualizar LGIPTV pelo MonsLuma · atualizador no LGIPTV · pareamento MonsServer no QR Code · guia MonsServer · volta do ao vivo no botão amarelo
+0.5.1 ── atualizador compatível com jail do webOS · reabertura rápida após atualizar · URL do MonsServer normalizada
 ```
 
 ## Limites conhecidos
