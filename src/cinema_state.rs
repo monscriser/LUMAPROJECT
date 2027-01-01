@@ -229,7 +229,7 @@ impl State {
         if !pulso {
             row.extend_from_slice(&side[2..6]);
         }
-        row.push(HomeApps);
+        row.push(if pulso { HomeApps } else { HomeInputs });
         let first = row[0].clone();
         let shelf = || {
             controls

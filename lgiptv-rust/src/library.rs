@@ -103,8 +103,82 @@ pub fn continue_watching(st: &Store) -> Vec<Value> {
     }
     out
 }
+/// Onde parou. Um episódio já trocado por outro da mesma série vem do histórico.
 pub fn progress(st: &Store, key: &str) -> Option<Value> {
-    st.get("vod_progress")?.get(key).cloned()
+    if let Some(e) = st.get("vod_progress").and_then(|p| p.get(key).cloned()) {
+        return Some(e);
+    }
+    let (h, id) = (st.get(HISTORY)?, key.strip_prefix("e:")?);
+    h.as_object()?.values().find_map(|s| s.get(id)).cloned()
+}
+
+// ---- episódios vistos ----
+/// Só nesta TV: {série: {episódio: {pos, dur, ts, season, episode, seen}}}. O que está em
+/// "Continuar assistindo" entra aqui quando dá lugar a outro episódio ou termina (`seen`, visto inteiro).
+const HISTORY: &str = "vod_history";
+const EPISODES: usize = 20;
+const SHOWS: usize = 4;
+fn was(e: &Value, seen: bool) -> Value {
+    json!({"pos": if seen { 0.0 } else { e.n("pos") }, "dur": e.n("dur"), "ts": e.n("ts"), "season": e.n("season"), "episode": e.n("episode"), "seen": seen})
+}
+/// Guarda (série, episódio, dados) e mantém as últimas séries vistas, contando a que está passando.
+pub fn remember(st: &Store, l: Vec<(String, String, Value)>) {
+    let mut shows: HashMap<String, f64> = HashMap::new();
+    let mut saw = |s: &str, ts: f64| {
+        let t = shows.entry(s.into()).or_default();
+        *t = t.max(ts)
+    };
+    if let Some(p) = st.get("vod_progress") {
+        p.as_object().into_iter().flat_map(|m| m.values()).filter(|e| is_ep(e) && !e.s("series_id").is_empty()).for_each(|e| saw(&e.s("series_id"), e.n("ts")))
+    }
+    if let Some(h) = st.get(HISTORY) {
+        for (s, m) in h.as_object().into_iter().flatten() {
+            m.as_object().into_iter().flat_map(|m| m.values()).for_each(|e| saw(s, e.n("ts")))
+        }
+    }
+    l.iter().for_each(|(s, _, e)| saw(s, e.n("ts")));
+    let mut top: Vec<_> = shows.into_iter().collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let keep: HashSet<String> = top.into_iter().take(SHOWS).map(|x| x.0).collect();
+    st.update(HISTORY, |v| {
+        if !v.is_object() {
+            *v = json!({})
+        }
+        let all = v.as_object_mut().unwrap();
+        let n = all.len();
+        all.retain(|s, _| keep.contains(s));
+        let mut changed = all.len() != n;
+        for (s, id, mut e) in l.into_iter().filter(|x| keep.contains(&x.0) && !x.1.is_empty()) {
+            let Some(m) = all.entry(s).or_insert(json!({})).as_object_mut() else { continue };
+            if let Some(old) = m.get(&id) {
+                if old.n("ts") > e.n("ts") {
+                    continue;
+                }
+                // Rever um pedaço não desmarca o que já foi visto inteiro.
+                e["seen"] = json!(e.on("seen") || old.on("seen"))
+            }
+            m.insert(id, e);
+            trim(m, EPISODES);
+            changed = true
+        }
+        changed
+    })
+}
+/// O que sai de "Continuar assistindo" e merece ser lembrado.
+pub fn leaving(e: &Value, seen: bool) -> Option<(String, String, Value)> {
+    let ok = is_ep(e) && !e.s("series_id").is_empty() && (seen || !e.on("upNext") && e.n("pos") > 5.0);
+    ok.then(|| (e.s("series_id"), e.s("id"), was(e, seen)))
+}
+/// Os episódios da série já começados ou vistos, com o que está em "Continuar assistindo".
+pub fn history(st: &Store, sid: &str) -> Map<String, Value> {
+    let mut m = st.get(HISTORY).and_then(|h| h.get(sid)?.as_object().cloned()).unwrap_or_default();
+    if let Some(e) = series_progress(st, sid).filter(|e| !e.on("upNext") && e.n("pos") > 5.0) {
+        let seen = m.get(&e.s("id")).is_some_and(|o| o.on("seen"));
+        let mut x = was(&e, false);
+        x["seen"] = json!(seen);
+        m.insert(e.s("id"), x);
+    }
+    m
 }
 /// Episódio da série visto por último.
 pub fn series_progress(st: &Store, sid: &str) -> Option<Value> {
@@ -165,6 +239,7 @@ pub fn save_progress(st: &Store, m: &Meta, pos: f64, dur: f64, finished: bool, n
     if !over && pos <= 5.0 {
         return false;
     }
+    let mut gone = vec![];
     st.update("vod_progress", |v| {
         if !v.is_object() {
             *v = json!({})
@@ -175,9 +250,17 @@ pub fn save_progress(st: &Store, m: &Meta, pos: f64, dur: f64, finished: bool, n
             m.icon = all.values().filter(|e| if m.is_ep() { !m.series_id.is_empty() && e.s("series_id") == m.series_id } else { e.s("key") == m.key() }).map(|e| e.s("icon")).find(|i| !i.is_empty()).unwrap_or_default()
         }
         if m.is_ep() && !m.series_id.is_empty() {
-            all.retain(|_, e| e.s("type") != "episode" || e.s("series_id") != m.series_id)
+            let key = m.key();
+            all.retain(|k, e| {
+                let same = e.s("type") == "episode" && e.s("series_id") == m.series_id;
+                if same && *k != key {
+                    gone.extend(leaving(e, false))
+                }
+                !same
+            });
         }
         if over {
+            gone.extend(leaving(&m.entry(pos, dur), true));
             all.remove(&m.key());
             if let Some(n) = next {
                 let mut n = n.clone();
@@ -194,6 +277,10 @@ pub fn save_progress(st: &Store, m: &Meta, pos: f64, dur: f64, finished: bool, n
         trim(all, 80);
         true
     });
+    // Quase sempre nada saiu; a primeira gravação de uma série nova pode tirar a mais antiga do histórico.
+    if m.is_ep() && (!gone.is_empty() || st.get(HISTORY).is_some_and(|h| h.get(&m.series_id).is_none() && h.as_object().is_some_and(|h| h.len() >= SHOWS))) {
+        remember(st, gone)
+    }
     true
 }
 fn trim(all: &mut Map<String, Value>, max: usize) {
@@ -374,6 +461,46 @@ mod t {
         assert_eq!((c.len(), c[0].s("id"), c[0].on("upNext"), c[0].n("pos")), (1, "3".into(), true, 0.0));
         save_progress(&s, &ep("3", 3), 0.0, 0.0, true, None);
         assert!(continue_watching(&s).is_empty());
+    }
+    #[test]
+    fn historico_de_episodios() {
+        let s = temp();
+        let at = |id: &str, n: i64, p: f64| save_progress(&s, &ep(id, n), p, 100.0, false, None);
+        at("260", 260, 40.0);
+        at("100", 100, 30.0);
+        // A tela inicial mostra só o último; o 260 continua com a posição.
+        assert_eq!(continue_watching(&s).iter().map(|e| e.s("id")).collect::<Vec<_>>(), ["100"]);
+        assert_eq!((progress(&s, "e:260").unwrap().n("pos"), history(&s, "77").len()), (40.0, 2));
+        // Terminado: visto inteiro, recomeça do zero e continua marcado ao rever um pedaço.
+        save_progress(&s, &ep("100", 100), 99.0, 100.0, false, Some(&ep("101", 101)));
+        let h = history(&s, "77");
+        assert!(h["100"].on("seen") && h["100"].n("pos") == 0.0 && !h["260"].on("seen") && !h.contains_key("101"));
+        at("100", 100, 20.0);
+        assert!(history(&s, "77")["100"].on("seen") && history(&s, "77")["100"].n("pos") == 20.0);
+        // Só os 20 mais novos.
+        for n in 1..=30 {
+            at(&n.to_string(), n, 50.0);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(history(&s, "77").len() <= EPISODES + 1 && progress(&s, "e:29").is_some() && progress(&s, "e:2").is_none());
+    }
+    #[test]
+    fn historico_so_das_quatro_ultimas_series() {
+        let s = temp();
+        let of = |sid: &str, id: &str, p| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            save_progress(&s, &Meta { series_id: sid.into(), series_name: format!("Série {sid}"), ..ep(id, 1) }, p, 100.0, false, None)
+        };
+        for sid in ["a", "b", "c", "d"] {
+            of(sid, &format!("{sid}1"), 50.0);
+            of(sid, &format!("{sid}2"), 50.0);
+        }
+        assert!(progress(&s, "e:a1").is_some());
+        // Volta à primeira e começa a quinta: sai a que está há mais tempo sem ver.
+        of("a", "a2", 60.0);
+        of("e", "e1", 50.0);
+        assert_eq!(["a1", "b1", "c1", "d1"].map(|i| progress(&s, &format!("e:{i}")).is_some()), [true, false, true, true]);
+        assert_eq!(continue_watching(&s).len(), 5, "a tela inicial não muda");
     }
     #[test]
     fn continuar_filtra_e_ordena() {

@@ -35,11 +35,11 @@ enum Ask {
     New,
     Rename(String),
 }
-struct Kbd {
+pub(super) struct Kbd {
     ask: Ask,
-    text: String,
-    y: usize,
-    x: usize,
+    pub(super) text: String,
+    pub(super) y: usize,
+    pub(super) x: usize,
 }
 pub struct Guide {
     list: Vec<Chan>,
@@ -55,7 +55,7 @@ pub struct Guide {
     tries: usize,
     epg_at: f64,
     panel: Option<Panel>,
-    kbd: Option<Kbd>,
+    pub(super) kbd: Option<Kbd>,
     num: (String, f64),
 }
 const PREVIEW: R = r(80.0, 56.0, 480.0, 270.0);
@@ -400,28 +400,20 @@ impl Guide {
     }
     fn kbd_key(&mut self, a: &mut App, k: Key) {
         let Some(b) = &mut self.kbd else { return };
-        let n = |y: usize| if y < 3 { 13 } else { 2 };
         match k {
-            Key::Up => b.y = b.y.saturating_sub(1),
-            Key::Down => b.y = (b.y + 1).min(3),
-            Key::Left => b.x = b.x.saturating_sub(1),
-            Key::Right => b.x += 1,
             Key::Digit(d) => b.text.push((b'0' + d) as char),
             Key::Back => {
-                self.kbd = None;
-                return;
+                self.kbd = None
             }
-            Key::Ok if b.y < 3 => kb_type(&mut b.text, b.y, b.x),
+            Key::Ok if b.y < BLOCK_ROWS => block_type(&mut b.text, b.y, b.x),
             Key::Ok => {
                 let b = self.kbd.take().unwrap();
                 if b.x == 0 {
                     self.finish(a, b)
                 }
-                return;
             }
-            _ => {}
+            _ => ask_move(k, &mut b.y, &mut b.x),
         }
-        b.x = b.x.min(n(b.y) - 1)
     }
     fn finish(&mut self, a: &mut App, b: Kbd) {
         let name = {
@@ -580,13 +572,25 @@ impl Guide {
 pub fn ask_draw(d: &mut Dl, title: &str, text: &str, y: usize, x: usize) {
     d.hits.clear();
     d.rect(SCREEN, 0.0, 0x00040acc);
-    let b = r(250.0, 180.0, 1100.0, 520.0);
+    let b = r(250.0, 120.0, 1100.0, 660.0);
     d.bordered(b, 18.0, 0x101622ff, 1.0, 0x263244ff);
-    d.text(title, 290.0, 235.0, 34.0, W::B, WHITE, A::L, 900.0);
-    kb_draw(d, 290.0, 280.0, 1020.0, text, "Digite o nome", 0, (y < 3).then_some((y, x)));
+    block_draw(d, 290.0, 160.0, 0, (y < BLOCK_ROWS).then_some((y, x)));
+    d.text(title, 810.0, 180.0, 34.0, W::B, WHITE, A::L, 500.0);
+    // Texto comprido mostra o fim, que é onde a pessoa está digitando.
+    let mut t = text;
+    while d.tw(t, 34.0, W::M) > 490.0 {
+        t = &t[t.chars().next().map_or(0, char::len_utf8)..]
+    }
+    if text.is_empty() {
+        d.text("Digite o nome", 810.0, 262.0, 34.0, W::M, DIM, A::L, 500.0);
+    } else {
+        let w = d.text(t, 810.0, 262.0, 34.0, W::M, WHITE, A::L, 500.0);
+        d.rect(r(810.0 + w + 5.0, 244.0, 3.0, 36.0), 1.5, PINK)
+    }
+    d.rect(r(810.0, 296.0, 500.0, 2.0), 0.0, 0xffffff2e);
     for (i, l) in ["Concluir", "Cancelar"].iter().enumerate() {
-        let q = r(290.0 + 200.0 * i as f32, 590.0, 180.0, 64.0);
-        btn(d, q, l, None, y == 3 && x == i, if i == 0 { Look::Main } else { Look::Plain });
-        d.hit(q, 3, i)
+        let q = r(810.0 + 254.0 * i as f32, 664.0, 246.0, 76.0);
+        btn(d, q, l, None, y == BLOCK_ROWS && x == i, if i == 0 { Look::Main } else { Look::Plain });
+        d.hit(q, BLOCK_ROWS, i)
     }
 }

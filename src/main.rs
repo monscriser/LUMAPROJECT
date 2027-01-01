@@ -597,6 +597,11 @@ fn effects(
             Effect::EnergySaving { level, backup } => {
                 platform.send(Request::EnergySaving { level, backup });
             }
+            Effect::Inputs => {
+                if platform.webos {
+                    platform::open_inputs()
+                }
+            }
             Effect::EnergySavingRead => platform.send(Request::ReadEnergySaving),
         }
     }
@@ -1092,6 +1097,7 @@ fn run() -> Result<(), String> {
     #[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
     if options.webos_home {
         platform.watch_dimmer_power();
+        platform::share_tmdb_key(&state.preferences.tmdb_api_key);
     }
     let webhook_service = webhook::Service::new();
     let update_service = update::Service::new(public_update_checks);

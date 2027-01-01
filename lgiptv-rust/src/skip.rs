@@ -75,7 +75,7 @@ pub fn name_key(s: &str) -> String {
     }
     crate::util::alnum(&o)
 }
-fn plain(s: &str) -> String {
+pub fn plain(s: &str) -> String {
     let (mut o, mut d) = (String::new(), 0);
     for c in s.chars() {
         match c {

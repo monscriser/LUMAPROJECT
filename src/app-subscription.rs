@@ -149,3 +149,42 @@ pub fn subscribe(
     }
     Ok(AppSubscription { child })
 }
+
+/// What Homebrew's elevated service does with a command, done by Luma itself when it already is
+/// root: that service is a whole Node.js process, kept awake and leaking a connection per call.
+/// Same reply. After `timeout` the command goes on, as it does there, but its reply is lost.
+#[cfg_attr(
+    not(all(feature = "webos", target_os = "linux", target_arch = "arm")),
+    allow(dead_code)
+)]
+pub fn local_exec(command: &str, timeout: Duration) -> Result<Value, String> {
+    let child = Command::new("/bin/sh")
+        .args(["-c", command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("Luma command: {error}"))?;
+    let (sender, done) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("luma-command".into())
+        .spawn(move || {
+            let _ = sender.send(child.wait_with_output());
+        })
+        .map_err(|error| format!("Luma command: {error}"))?;
+    let output = done
+        .recv_timeout(timeout)
+        .map_err(|_| "The TV service timed out".to_owned())?
+        .map_err(|error| format!("Luma command: {error}"))?;
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    if output.status.success() {
+        return Ok(serde_json::json!({
+            "returnValue": true, "stdoutString": stdout, "stderrString": stderr
+        }));
+    }
+    Ok(serde_json::json!({
+        "returnValue": false, "stdoutString": stdout, "stderrString": stderr,
+        "errorText": format!("Command failed: {}", stderr.trim())
+    }))
+}

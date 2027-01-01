@@ -237,8 +237,8 @@ fn transient_interactions_do_not_restart_the_polling_deadline() {
     let now = Instant::now();
     let mut refresh = Refresh::default();
     assert!(!refresh.due(now, true));
-    assert!(!refresh.due(now + Duration::from_secs(1), false));
-    assert!(refresh.due(now + Duration::from_secs(2), true));
+    assert!(!refresh.due(now + Duration::from_secs(9), false));
+    assert!(refresh.due(now + Duration::from_secs(10), true));
 }
 
 #[test]
@@ -263,22 +263,22 @@ fn slow_reads_are_bounded_and_errors_preserve_the_last_valid_snapshot() {
     let now = Instant::now();
     let mut refresh = Refresh::default();
     assert!(!refresh.due(now, true));
-    assert!(refresh.due(now + Duration::from_secs(2), true));
+    assert!(refresh.due(now + Duration::from_secs(10), true));
     assert!(!refresh.due(now + Duration::from_secs(60), true));
     let inputs = demo_inventory().inputs;
     refresh
         .completed(now + Duration::from_secs(60), Ok(inputs.clone()))
         .unwrap();
-    assert!(!refresh.due(now + Duration::from_secs(61), true));
-    assert!(refresh.due(now + Duration::from_secs(62), true));
+    assert!(!refresh.due(now + Duration::from_secs(69), true));
+    assert!(refresh.due(now + Duration::from_secs(70), true));
     assert!(
         refresh
-            .completed(now + Duration::from_secs(63), Err("unavailable".into()))
+            .completed(now + Duration::from_secs(71), Err("unavailable".into()))
             .is_err()
     );
-    assert!(!refresh.due(now + Duration::from_secs(72), true));
+    assert!(!refresh.due(now + Duration::from_secs(90), true));
     assert_eq!(refresh.take_pending(true).unwrap(), inputs);
-    assert!(refresh.due(now + Duration::from_secs(73), true));
+    assert!(refresh.due(now + Duration::from_secs(91), true));
 }
 
 #[test]
@@ -295,8 +295,8 @@ fn snapshots_wait_for_release_and_yield_to_a_newer_full_inventory() {
     refresh.completed(now, Ok(inputs)).unwrap();
     refresh.superseded(now);
     assert!(refresh.take_pending(true).is_none());
-    assert!(!refresh.due(now + Duration::from_secs(1), true));
-    assert!(refresh.due(now + Duration::from_secs(2), true));
+    assert!(!refresh.due(now + Duration::from_secs(9), true));
+    assert!(refresh.due(now + Duration::from_secs(10), true));
 }
 
 #[test]
@@ -345,6 +345,6 @@ fn hidden_screens_pause_reads_without_losing_the_deadline_or_duplicating_request
     refresh
         .completed(now + Duration::from_secs(41), Ok(vec![]))
         .unwrap();
-    assert!(!refresh.due(now + Duration::from_secs(42), true));
-    assert!(refresh.due(now + Duration::from_secs(43), true));
+    assert!(!refresh.due(now + Duration::from_secs(50), true));
+    assert!(refresh.due(now + Duration::from_secs(51), true));
 }

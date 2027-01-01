@@ -5,7 +5,9 @@ use crate::catalog::{Item, Kind, Movie, Series};
 use crate::dl::SCREEN;
 use crate::images::Size;
 use crate::library as lib;
-use crate::util::J;
+use crate::util::{J, clock};
+use crate::episodes::{self, Extra};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -26,6 +28,8 @@ pub struct Detail {
     pub ei: usize,
     pub status: String,
     want: Option<(i64, i64)>,
+    /// por temporada aberta: o que vale do provedor, depois completado pelo TMDB
+    extra: HashMap<usize, HashMap<i64, Extra>>,
 }
 const SEASONS: usize = 8;
 const EPS: usize = 4;
@@ -40,7 +44,7 @@ impl App {
             let e = lib::series_progress(&self.st, &item.id).filter(|_| show)?;
             Some((e.n("season") as i64, e.n("episode") as i64))
         });
-        self.pages.push(Page::Detail(Box::new(Detail { item, series: None, movie: None, zone: if show { Zone::Season } else { Zone::Movie(0) }, si: 0, ei: 0, status: if show { "Carregando episódios…".into() } else { String::new() }, want })));
+        self.pages.push(Page::Detail(Box::new(Detail { item, series: None, movie: None, zone: if show { Zone::Season } else { Zone::Movie(0) }, si: 0, ei: 0, status: if show { "Carregando episódios…".into() } else { String::new() }, want, extra: HashMap::new() })));
         let put = move |a: &mut App, f: Box<dyn FnOnce(&mut Detail)>| {
             if a.era == era
                 && let Some(d) = a.pages.iter_mut().find_map(|p| if let Page::Detail(d) = p { (d.item.key() == key).then_some(d) } else { None })
@@ -49,7 +53,7 @@ impl App {
             }
         };
         if show {
-            self.jobs.run(move || c.series(&it.id), move |a, r| {
+            self.jobs.run(move || c.series_sure(&it.id), move |a, r| {
                 if let Ok(s) = &r {
                     a.got_info(&Item { ..it_of(s, a) }, Some(s.info.clone()))
                 }
@@ -69,6 +73,33 @@ impl App {
             return;
         }
         self.play(m, e.n("pos"), String::new())
+    }
+}
+impl App {
+    /// Miniaturas e sinopses da temporada aberta, uma vez cada.
+    fn fill_season(&mut self, d: &mut Detail) {
+        let Some(s) = d.series.clone().filter(|_| !d.extra.contains_key(&d.si)) else { return };
+        let si = d.si;
+        d.extra.insert(si, episodes::own(&s, si));
+        let t = episodes::Tmdb { st: self.st.clone(), net: self.net.clone(), ext: self.ext.clone() };
+        let (era, key, name, n) = (self.era, d.item.key(), if d.item.name.is_empty() { s.info.name.clone() } else { d.item.name.clone() }, s.seasons[si].0);
+        self.jobs.run(move || t.season(&s, &name, n), move |a, l| {
+            if a.era != era {
+                return;
+            }
+            let Some(d) = a.pages.iter_mut().find_map(|p| if let Page::Detail(d) = p { (d.item.key() == key).then_some(d) } else { None }) else { return };
+            let Some(m) = d.extra.get_mut(&si) else { return };
+            for (n, x) in l {
+                let e = m.entry(n).or_default();
+                if !x.image.is_empty() {
+                    e.image = x.image
+                }
+                if !x.plot.is_empty() {
+                    e.plot = x.plot
+                }
+            }
+            a.dirty = true
+        })
     }
 }
 fn it_of(s: &Series, a: &App) -> Item {
@@ -270,12 +301,31 @@ impl Detail {
         d.text(&if *sn == 0 { "Especiais".into() } else { format!("Temporada {sn}") }, 488.0, 202.0, 30.0, W::B, WHITE, A::L, 700.0);
         d.text(&format!("{} / {}", self.ei + 1, eps.len()), 1500.0, 202.0, 19.0, W::R, 0xadb5c4ff, A::R, 200.0);
         let start = window(self.ei, eps.len(), EPS, 1);
-        let prog = a.st.get("vod_progress");
+        a.fill_season(self);
+        let extra = self.extra.get(&self.si);
+        let prog = lib::history(&a.st, &s.id);
+        // Voltou a um episódio antigo? O mais adiante continua à vista.
+        let at = |e: &serde_json::Value| (e.n("season") as i64, e.n("episode") as i64);
+        let far = prog.values().max_by_key(|e| at(e));
+        let last = lib::series_progress(&a.st, &s.id);
+        if let Some((e, (sn, n))) = far.map(|e| (e, at(e))).filter(|x| last.as_ref().is_some_and(|l| x.1 > at(l))) {
+            let how = if e.on("seen") { "visto inteiro".into() } else { format!("parou em {}", clock(e.n("pos"))) };
+            d.text(&format!("Mais adiante: temporada {sn}, episódio {n}, {how}"), 1380.0, 202.0, 19.0, W::M, 0xff7496ff, A::R, 640.0);
+        }
         for j in 0..(EPS + 1).min(eps.len() - start) {
             let i = start + j;
             let e = &eps[i];
-            let u = a.ctx.as_ref().map_or(String::new(), |c| c.cfg.abs(if e.image.is_empty() { if s.info.cover.is_empty() { &self.item.icon } else { &s.info.cover } } else { &e.image }));
-            let t = a.imgs.get(&u, Size::Tile);
+            let x = extra.and_then(|x| x.get(&e.num)).cloned().unwrap_or_default();
+            let cover = if s.info.cover.is_empty() { &self.item.icon } else { &s.info.cover };
+            // Endereço que não abre mais dá lugar ao próximo; a capa da série é o último.
+            let mut t = Err(true);
+            for u in [&x.image, cover].into_iter().filter(|u| !u.is_empty()) {
+                let u = a.ctx.as_ref().map_or(String::new(), |c| c.cfg.abs(u));
+                t = a.imgs.get(&u, Size::Tile);
+                if t != Err(true) {
+                    break;
+                }
+            }
             if j == EPS {
                 continue;
             }
@@ -294,14 +344,25 @@ impl Detail {
                 d.cover(q, 8.0, t, 0.3, WHITE)
             }
             d.text(&e.num.to_string(), b.x + 262.0, b.mid(), 21.5, W::M, if f { c } else { 0xc1c9d8ff }, A::C, 90.0);
-            d.text(&e.title, b.x + 312.0, b.y + 52.0, 22.5, W::B, c, A::L, 520.0);
-            d.text(&format!("Temporada {} · Episódio {}", sn, e.num), b.x + 312.0, b.y + 87.0, 18.0, W::R, if f { 0x3c4354ff } else { 0xc3c8d2ff }, A::L, 520.0);
+            let p = prog.get(&e.id);
+            let mut line = format!("Temporada {} · Episódio {}", sn, e.num);
+            if let Some(p) = p {
+                line += &if p.n("pos") > 5.0 { format!(" · Parou em {}", clock(p.n("pos"))) } else { String::new() };
+                line += if p.on("seen") { " · Assistido" } else { "" }
+            }
+            let (y1, y2) = if x.plot.is_empty() { (52.0, 87.0) } else { (28.0, 57.0) };
+            d.text(&e.title, b.x + 312.0, b.y + y1, 22.5, W::B, c, A::L, 520.0);
+            let soft = if f { 0x3c4354ff } else { 0xc3c8d2ff };
+            d.text(&line, b.x + 312.0, b.y + y2, 18.0, W::R, if p.is_some() && !f { 0xff7496ff } else { soft }, A::L, 520.0);
+            if !x.plot.is_empty() {
+                d.para(&x.plot, b.x + 312.0, b.y + 87.0, 18.0, W::R, soft, 540.0, 2, 24.0);
+            }
             if e.secs >= 60.0 {
                 d.text(&format!("{} min", (e.secs / 60.0).round()), b.right() - 62.0, b.mid(), 20.0, W::R, c, A::R, 120.0);
             }
             d.icon("play", b.right() - 32.0, b.mid(), 17.0, if f { c } else { PINK });
-            if let Some(p) = prog.as_ref().and_then(|p| p.get(format!("e:{}", e.id))).filter(|p| p.n("dur") > 0.0 && p.n("pos") > 0.0) {
-                let k = (p.n("pos") / p.n("dur")).min(1.0) as f32;
+            if let Some(p) = p.filter(|p| p.on("seen") || p.n("dur") > 0.0 && p.n("pos") > 0.0) {
+                let k = if p.n("pos") > 5.0 && p.n("dur") > 0.0 { (p.n("pos") / p.n("dur")).min(1.0) as f32 } else { 1.0 };
                 d.rect(r(b.x + 12.0, b.bottom() - 5.0, (b.w - 24.0) * k, 5.0), 2.5, PINK)
             }
             d.hit(b, 3, i)

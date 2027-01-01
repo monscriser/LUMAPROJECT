@@ -1,6 +1,6 @@
 # MONSLUMA + LGIPTV
 
-<!-- MonsLuma 0.4.8 · LGIPTV 1.1.8 -->
+<!-- MonsLuma 0.4.9 · LGIPTV 1.2.3 -->
 
 **English** · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)
 
@@ -8,11 +8,11 @@
 
 **MonsLuma** replaces the home screen of rooted LG TVs with eight themes, recommendations and your last series one press away. **LGIPTV** is the matching player, now rewritten as a native app in Rust. They work together or separately.
 
-> **MonsLuma 0.4.8 R2** shows covers and titles as you type and loads episodes for the selected season in Favorites. **LGIPTV 1.1.8** handles continuous anime episode numbers and keeps the next episode prompt out of the opening credits.
+> **MonsLuma 0.4.9** puts your HDMI inputs on the Horizonte home screen: the button takes the name of the device that is on and opens it directly. **LGIPTV 1.2.3** remembers where you stopped in up to 20 episodes of each of your last four series, fills in episode pictures and summaries from TMDB, and has a new search screen.
 >
 > No channels, playlists or accounts are included: you need your own IPTV service.
 
-[Download MonsLuma 0.4.8 R2](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8-r2/com.monsluma_0.4.8_arm.ipk) · [Download LGIPTV 1.1.8](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.8-r2/com.sharktie.iptv_1.1.8_arm.ipk) · [Release notes](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Report an issue](https://github.com/monscriser/LUMAPROJECT/issues)
+[Download MonsLuma 0.4.9](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.9/com.monsluma_0.4.9_arm.ipk) · [Download LGIPTV 1.2.3](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.9/com.sharktie.iptv_1.2.3_arm.ipk) · [Release notes](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Report an issue](https://github.com/monscriser/LUMAPROJECT/issues)
 
 <p align="center">
   <img src="docs/temas/horizonte.jpg" width="49%" alt="MonsLuma Horizonte theme with the last series and Continue button">
@@ -22,7 +22,7 @@
   <img src="docs/temas/brasa.jpg" width="49%" alt="MonsLuma Brasa theme">
   <img src="docs/lgiptv/aovivo.jpg" width="49%" alt="LGIPTV Live TV with favorites and what is on now">
 </p>
-<p align="center"><sub>MonsLuma, Horizonte theme · LGIPTV Home · Brasa theme · LGIPTV Live TV.<br>Real app screens rendered on a PC at 1920×1080 with demo data. Theme screens were captured on 0.4.6. The apps are shown in Portuguese.</sub></p>
+<p align="center"><sub>MonsLuma, Horizonte theme · LGIPTV Home · Brasa theme · LGIPTV Live TV.<br>Real app screens rendered on a PC at 1920×1080 with demo data. Theme screens were captured on 0.4.6; on Horizonte, HDMI now takes the place of Apps. The apps are shown in Portuguese.</sub></p>
 
 ## Quick overview
 
@@ -74,7 +74,8 @@ Open **Settings → Launcher settings → Temas** (themes), choose with the arro
 
 - **Home** resumes what you were watching and shows how much is left.
 - **Live TV** has favorites, categories, guide, replay when the provider offers it, and up to four channels on screen. The TV may play only one video at a time.
-- **Search** ignores accents and shows movies and series together.
+- **Episodes** show where you stopped and what you have finished. History stays on the TV. With a TMDB key set in MonsLuma, missing pictures and summaries are filled in.
+- **Search** ignores accents, shows movies and series together and keeps the keyboard on the left with the results beside it.
 - **A channel that drops** is reopened in the player, the guide and multiview.
 - **Color buttons:** green for audio, yellow for subtitles, blue for skips, red for speed.
 
@@ -97,7 +98,7 @@ The first screen appears in 0.5 to 0.7 s. In a 30-minute test, memory stayed bet
 4. In LGIPTV, open **Settings** and scan the QR Code to enter your list.
 5. For recommendations, enter your TMDB key in the launcher settings.
 
-> **Coming from the web version?** The Rust app uses the same ID and replaces it. Your list, favorites and progress are not carried over automatically. [Import them first (guide in Portuguese)](lgiptv-rust/docs/MIGRACAO.md) or set the app up again. The previous web version is still available in the release.
+> **Coming from the web version?** The Rust app uses the same ID and replaces it. Your list, favorites and progress are not carried over automatically. [Import them first (guide in Portuguese)](lgiptv-rust/docs/MIGRACAO.md) or set the app up again. The previous web version is still available in the [0.4.8 release](https://github.com/monscriser/LUMAPROJECT/releases/tag/v0.4.8).
 
 <details>
 <summary><b>Cinema mode</b></summary>
@@ -120,6 +121,7 @@ Select **Brightness** and press **OK** until **Cinema** appears. Hold the red bu
 0.4.6 ── Cinema mode · banner cache · Estação dock
 0.4.7 ── LGIPTV in Rust · new favorites · covers · weekly releases after boot
 0.4.8 ── chosen wallpaper kept on new installations
+0.4.9 ── HDMI on Horizonte · larger notices · LGIPTV episode history and new search
 ```
 
 ## Known limits

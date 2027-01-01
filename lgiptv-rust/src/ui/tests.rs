@@ -299,6 +299,55 @@ fn pular_abertura_manual_e_automatico() {
     assert!(t.pl().pos >= 150.0, "{}", t.pl().pos);
 }
 #[test]
+fn ok_pula_a_abertura_logo_ao_entrar() {
+    let mut t = start();
+    t.play_t9e2();
+    let m = t.pl().m.clone();
+    crate::skip::set_fix(&t.a.st, &m, 0, "start", 0.0, true);
+    crate::skip::set_fix(&t.a.st, &m, 0, "end", 90.0, true);
+    t.k(&[Stop, Ok]);
+    t.until("vídeo", |a| a.player.as_ref().is_some_and(|p| p.state == State::Playing && !p.segs.is_empty()));
+    t.wait(0.3);
+    // Os controles ainda estão na tela, e o OK já é do botão de pular.
+    assert!(t.pl().osd_on(t.t) && t.see().contains("Pular abertura"));
+    assert_eq!(t.pl().focus, F::Skip);
+    t.k(&[Ok]);
+    t.wait(1.0);
+    assert!((t.pl().pos - 90.0).abs() < 4.0 && t.pl().state == State::Playing, "{}", t.pl().pos);
+    assert_eq!(t.pl().focus, F::Play);
+}
+#[test]
+fn lista_de_episodios_tenta_de_novo_sozinha() {
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let m = n.clone();
+    let url = crate::net::fake(move |p, _| match p {
+        _ if p.contains("get_series_info") && m.fetch_add(1, Ordering::Relaxed) < 2 => (503, String::new()),
+        _ if p.contains("player_api") => (200, api(p).to_string()),
+        _ => (404, String::new()),
+    });
+    let mut t = boot(temp(), Arc::new(AtomicBool::new(false)), &url);
+    t.a.link(r#"{"action":"play_series","series_id":"24","title":"Mar Aberto"}"#);
+    let end = std::time::Instant::now() + Duration::from_secs(8);
+    while !matches!(t.a.pages.last(), Some(Page::Detail(d)) if d.series.is_some()) {
+        assert!(std::time::Instant::now() < end && !t.see().contains("Não foi possível"), "{}", t.see());
+        std::thread::sleep(Duration::from_millis(20));
+        t.step(0.02)
+    }
+    assert!(n.load(Ordering::Relaxed) >= 3);
+}
+#[test]
+fn episodios_vistos_aparecem_na_lista() {
+    let mut t = start();
+    let ep = |id: &str, n| lib::Meta { kind: "episode".into(), id: id.into(), series_id: "24".into(), season: 9, episode: n, ..Default::default() };
+    lib::save_progress(&t.a.st, &ep("903", 3), 1425.0, 1430.0, false, None);
+    lib::save_progress(&t.a.st, &ep("910", 10), 754.0, 1430.0, false, None);
+    lib::save_progress(&t.a.st, &ep("901", 1), 60.0, 1430.0, false, None);
+    t.open_show();
+    let s = t.see();
+    assert!(s.contains("Assistido") && s.contains("Parou em 12:34") && s.contains("Parou em 1:00"), "{s}");
+    assert!(s.contains("Mais adiante: temporada 9, episódio 10, parou em 12:34"), "{s}");
+}
+#[test]
 fn categorias_painel_e_foco() {
     let mut t = start();
     t.step(0.1);
@@ -351,13 +400,92 @@ fn busca_exclui_edicoes_legendadas() {
     t.a.open_tab(5);
     t.until("índice", |a| a.home.index.is_some());
     for c in "LOKI".chars() {
-        let (y, x) = KB.iter().enumerate().find_map(|(y, r)| r.find(c).map(|x| (y, x))).unwrap();
-        (t.a.home.y, t.a.home.x) = (y + 1, x);
+        let i = BLOCK.find(c).unwrap();
+        (t.a.home.y, t.a.home.x) = (1 + i / 6, i % 6);
         t.k(&[Ok])
     }
     t.until("resultado", |a| !a.home.items.is_empty());
     t.wait(0.5);
     assert_eq!(t.a.home.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Loki (2021)"]);
+}
+#[test]
+fn busca_teclado_ao_lado_dos_titulos() {
+    let mut t = start();
+    t.step(0.1);
+    t.a.open_tab(5);
+    t.until("índice", |a| a.home.index.is_some());
+    let at = |t: &T| (t.a.home.y, t.a.home.x);
+    // Sem títulos, a seta não sai do teclado.
+    t.a.home.items = Default::default();
+    t.k(&[Right; 9]);
+    assert_eq!(at(&t), (1, 5));
+    // Descer passa pelas teclas largas e para nelas; subir volta à mesma região.
+    t.k(&[Down; 9]);
+    assert_eq!(at(&t), (7, 2));
+    t.k(&[Up]);
+    assert_eq!(at(&t), (6, 4));
+    t.k(&[Ok]);
+    assert_eq!(t.a.home.query, "9");
+    t.k(&[Down, Ok]);
+    assert_eq!(t.a.home.query, "");
+    // "E" traz muitos títulos: atravessar, rolar e voltar.
+    (t.a.home.y, t.a.home.x) = (1, 4);
+    t.k(&[Ok]);
+    t.until("resultado", |a| a.home.items.len() > 100);
+    t.wait(0.5);
+    t.k(&[Down, Down, Down]);
+    t.k(&[Right; 2]);
+    assert_eq!(at(&t), (9, 0));
+    t.k(&[Right; 5]);
+    assert_eq!(at(&t), (9, 2));
+    t.k(&[Down; 4]);
+    assert_eq!(at(&t), (13, 2));
+    t.k(&[Left, Left, Left]);
+    assert_eq!(at(&t), (6, 5));
+    t.k(&[Up; 9]);
+    assert_eq!(at(&t), (0, 5));
+    t.k(&[Down]);
+    assert_eq!(at(&t), (1, 0));
+    // Do primeiro título, subir vai ao menu, não ao teclado.
+    (t.a.home.y, t.a.home.x) = (8, 1);
+    t.k(&[Up]);
+    assert_eq!(at(&t), (0, 5))
+}
+#[test]
+fn janela_de_texto_com_teclado_em_bloco() {
+    let mut t = start();
+    t.step(0.1);
+    t.a.open_tab(1);
+    t.until("canais", |a| !a.home.chans.is_empty());
+    t.a.open_guide();
+    t.step(0.1);
+    fn g(t: &mut T) -> &mut super::guide::Guide {
+        match t.a.pages.last_mut() {
+            Some(Page::Guide(g)) => g,
+            _ => panic!(),
+        }
+    }
+    let at = |t: &mut T| g(t).kbd.as_ref().map(|k| (k.text.clone(), k.y, k.x));
+    let is = |s: &str, y, x| Some((s.to_string(), y, x));
+    (g(&mut t).y, g(&mut t).x) = (0, 1);
+    t.k(&[Ok]);
+    assert_eq!(at(&mut t), is("", 0, 0));
+    for c in "CANAL 7".chars() {
+        let k = g(&mut t).kbd.as_mut().unwrap();
+        (k.y, k.x) = BLOCK.find(c).map_or((6, 0), |i| (i / 6, i % 6));
+        t.k(&[Ok])
+    }
+    assert_eq!(at(&mut t), is("CANAL 7", 5, 2));
+    t.k(&[Down, Down, Right, Right]);
+    assert_eq!(at(&mut t), is("CANAL 7", 7, 1));
+    t.k(&[Left, Left, Left]);
+    assert_eq!(at(&mut t), is("CANAL 7", 6, 1));
+    // Apagar, número do controle e Concluir.
+    t.k(&[Ok, Digit(8), Right, Right, Up, Right]);
+    assert_eq!(at(&mut t), is("CANAL 8", 7, 0));
+    t.k(&[Ok]);
+    assert_eq!(at(&mut t), None);
+    assert_eq!(g(&mut t).query.to_uppercase(), "CANAL 8")
 }
 #[test]
 fn ao_vivo_favoritos_guia_e_multiview() {

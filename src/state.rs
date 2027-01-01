@@ -131,6 +131,8 @@ pub enum Target {
     CinemaRecent(usize),
     Theme(usize),
     HomeApps,
+    /// The list of inputs, in place of the apps on Horizonte.
+    HomeInputs,
     HomeRecents,
     HomeFavorites,
     SettingsMenu,
@@ -406,6 +408,8 @@ pub enum Effect {
     },
     /// Read the TV's Energy Saving, so the pill shows what the TV is doing now.
     EnergySavingRead,
+    /// The list of inputs, as the input key of the remote opens it.
+    Inputs,
     LaunchWithParams {
         id: String,
         params: serde_json::Value,
@@ -2725,9 +2729,11 @@ impl State {
         let previous = if self.page == Page::Home
             && self.overlay.is_none()
             && self.moving.is_none()
-            && let Target::App(id) = &self.focus
-            && self.dock_apps().iter().any(|app| app.id == *id)
-        {
+            && match &self.focus {
+                Target::App(id) => self.dock_apps().iter().any(|app| app.id == *id),
+                Target::HomeInputs => true,
+                _ => false,
+            } {
             Some((self.focus.clone(), self.home_scroll))
         } else {
             None
@@ -3196,6 +3202,18 @@ impl State {
         self.inventory_failures = 0;
         self.dirty = true;
         self.reconcile_focus();
+    }
+
+    /// The named device that is on now: the inputs button of the home screen goes straight to it.
+    pub fn live_input(&self) -> Option<(&crate::model::Input, &str)> {
+        self.inventory
+            .inputs
+            .iter()
+            .filter(|input| input.signal == Some(true) && !input.is_usb_storage())
+            .find_map(|input| {
+                let name = self.preferences.input_name(input).unwrap_or(&input.title);
+                (name != input.port).then_some((input, name))
+            })
     }
 
     /// Replace only input status; leave installed apps, artwork and saved preferences alone.
@@ -5951,6 +5969,13 @@ impl State {
                 }
             }
             Target::HomeApps => self.open_home_apps(),
+            Target::HomeInputs => {
+                if self.launching {
+                    return vec![];
+                }
+                let live = self.live_input().map(|(input, _)| input.id.clone());
+                return vec![live.map_or(Effect::Inputs, Effect::Launch)];
+            }
             Target::HomeRecents => return self.request_iptv_recents(),
             Target::HomeFavorites => return self.open_favorites(),
             Target::Nav(index) => {

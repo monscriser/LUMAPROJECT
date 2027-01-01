@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod config;
 pub mod dl;
 pub mod epg;
+pub mod episodes;
 pub mod font;
 pub mod gfx;
 pub mod images;

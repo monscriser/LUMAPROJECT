@@ -307,6 +307,17 @@ impl Ctx {
         let v = self.net.json(&self.cfg.api(&format!("action=get_series_info&series_id={}", enc(id))), 15)?;
         Ok(Series::parse(id, &v))
     }
+    /// Para quem está esperando na tela: um tropeço do servidor ou da rede ganha mais duas chances.
+    pub fn series_sure(&self, id: &str) -> Result<Series, Err> {
+        let t = std::time::Instant::now();
+        for pause in [1, 2] {
+            match self.series(id) {
+                Result::Err(e) if !matches!(e, Err::Status(401 | 403 | 404)) && t.elapsed().as_secs() < 20 => std::thread::sleep(std::time::Duration::from_secs(pause)),
+                r => return r,
+            }
+        }
+        self.series(id)
+    }
     pub fn movie(&self, id: &str) -> Result<Movie, Err> {
         let v = self.net.json(&self.cfg.api(&format!("action=get_vod_info&vod_id={}", enc(id))), 15)?;
         Ok(Movie::parse(&v))

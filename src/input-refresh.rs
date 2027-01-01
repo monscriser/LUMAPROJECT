@@ -10,8 +10,9 @@ pub struct Refresh {
 }
 
 impl Refresh {
-    const INTERVAL: Duration = Duration::from_secs(2);
-    const RETRY: Duration = Duration::from_secs(10);
+    /// HDMI changes are announced by the TV; this is for USB storage, which is not.
+    const INTERVAL: Duration = Duration::from_secs(10);
+    const RETRY: Duration = Duration::from_secs(20);
 
     pub fn due(&mut self, now: Instant, active: bool) -> bool {
         if !active {

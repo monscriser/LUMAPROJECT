@@ -123,6 +123,22 @@ fn rss() -> (String, String) {
     (g("VmRSS"), g("VmHWM"))
 }
 
+type Made = Result<(App, Dl, PathBuf, f64), String>;
+/// A preparação que corre ao lado da janela, ou a que já terminou antes dela.
+enum Prep {
+    Busy(std::thread::JoinHandle<Made>),
+    #[cfg(feature = "webos")]
+    Done(Box<std::thread::Result<Made>>),
+}
+impl Prep {
+    fn end(self) -> std::thread::Result<Made> {
+        match self {
+            Prep::Busy(t) => t.join(),
+            #[cfg(feature = "webos")]
+            Prep::Done(r) => *r,
+        }
+    }
+}
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
 }
@@ -150,7 +166,7 @@ fn run() -> Result<(), String> {
     let prep = {
         let (data, ext, wake) = (o.data.clone(), o.ext.clone(), wake.clone());
         let scale = o.size.map_or(if tv { 1920.0 } else { 1280.0 }, |s| s.0 as f32) / 1600.0;
-        std::thread::Builder::new().name("abertura".into()).stack_size(4 << 20).spawn(move || -> Result<(App, Dl, PathBuf, f64), String> {
+        std::thread::Builder::new().name("abertura".into()).stack_size(4 << 20).spawn(move || -> Made {
             let letters = std::thread::spawn(Dl::new);
             let dir = match data {
                 Some(d) => d,
@@ -170,6 +186,30 @@ fn run() -> Result<(), String> {
             Ok((a, d, dir, ms(t0)))
         }).map_err(|e| e.to_string())?
     };
+    // Aberto pela TV só para ficar pronto: tudo carregado, sem janela, até alguém abrir de verdade.
+    #[cfg(feature = "webos")]
+    let (prep, o, links, t0) = if lgiptv::app::waits(&o.link) {
+        let links = lgiptv::webos::lifecycle(wake.clone());
+        let ready = prep.join();
+        eprintln!("LGIPTV pronto em segundo plano em {} ms", t0.elapsed().as_millis());
+        match links.recv() {
+            Ok(lgiptv::webos::Life::Relaunch(link)) => {
+                let t0 = Instant::now();
+                let ready = ready.map(|r| r.map(|(mut a, d, dir, t)| {
+                    // O que foi lido na partida pode ter horas.
+                    a.hidden = true;
+                    a.resume();
+                    (a, d, dir, t)
+                }));
+                (Prep::Done(Box::new(ready)), Opt { link, ..o }, Some(links), t0)
+            }
+            _ => return Ok(()),
+        }
+    } else {
+        (Prep::Busy(prep), o, None, t0)
+    };
+    #[cfg(not(feature = "webos"))]
+    let prep = Prep::Busy(prep);
     let t_sdl = ms(t0);
     let video = sdl.video()?;
     let at = video.gl_attr();
@@ -204,7 +244,7 @@ fn run() -> Result<(), String> {
     let mut gfx = Gfx::new()?;
     let t_prog = ms(t0);
     let (w, h) = win.drawable_size();
-    let (mut a, mut d, dir, t_app) = prep.join().map_err(|_| "Falha ao preparar o app.")??;
+    let (mut a, mut d, dir, t_app) = prep.end().map_err(|_| "Falha ao preparar o app.")??;
     #[cfg(feature = "webos")]
     {
         a.media = Box::new(lgiptv::webos::Player::new(wake.clone(), w as f32 / 1600.0))
@@ -213,7 +253,7 @@ fn run() -> Result<(), String> {
     READY.store(true, Ordering::Release);
     let t_all = ms(t0);
     #[cfg(feature = "webos")]
-    let links = lgiptv::webos::lifecycle(wake.clone());
+    let links = links.unwrap_or_else(|| lgiptv::webos::lifecycle(wake.clone()));
     let mut script = o.script.as_deref().and_then(Script::load);
     #[cfg(feature = "webos")]
     if script.is_none() {

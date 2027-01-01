@@ -233,48 +233,56 @@ pub fn fade(c: C, a: f32) -> C {
 }
 
 // ---- teclado na tela ----
-pub const KB: [&str; 3] = ["ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "1234567890"];
-pub fn kb_cols(row: usize) -> usize {
-    let _ = row;
-    13
+// Letras e números fecham um bloco de 6 por 6, com três teclas largas embaixo.
+pub const BLOCK: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890";
+pub const BLOCK_ROWS: usize = 7;
+pub fn block_cols(row: usize) -> usize {
+    if row < 6 { 6 } else { 3 }
 }
-pub fn kb_type(q: &mut String, row: usize, col: usize) {
-    if row == 2 && col > 9 {
-        match col {
-            10 => q.push(' '),
-            11 => {
-                q.pop();
-            }
-            _ => q.clear(),
+pub fn block_type(q: &mut String, row: usize, col: usize) {
+    match BLOCK.as_bytes().get(row * 6 + col) {
+        None if col == 1 => {
+            q.pop();
         }
-    } else if let Some(c) = KB[row].chars().nth(col) {
-        q.push(c)
-    }
-    if q.chars().count() > 44 {
-        q.pop();
+        None if col == 2 => q.clear(),
+        c if q.chars().count() < 44 => q.push(c.map_or(' ', |c| *c as char)),
+        _ => {}
     }
 }
-/// Desenha a caixa de texto e as teclas; a linha n do teclado vira a linha `base + n` do foco.
-pub fn kb_draw(d: &mut Dl, x: f32, y: f32, w: f32, q: &str, hint: &str, base: usize, focus: Option<(usize, usize)>) {
-    let b = r(x, y, w, 76.0);
-    d.bordered(b, 12.0, 0x151c28ff, 2.0, 0x4d525cff);
-    d.text(if q.is_empty() { hint } else { q }, x + 22.0, b.mid(), 27.0, W::R, WHITE, A::L, w - 44.0);
-    for (k, s) in KB.iter().enumerate() {
-        let mut kx = x;
-        let mut keys: Vec<String> = s.chars().map(String::from).collect();
-        if k == 2 {
-            keys.extend(["Espaço".into(), "Apagar".into(), "Limpar".into()])
-        }
-        for (j, t) in keys.iter().enumerate() {
-            let a = r(kx, y + 101.0 + 57.0 * k as f32, if t.chars().count() > 1 { 120.0 } else { 52.0 }, 47.0);
+/// Setas na janela de texto: teclado à esquerda; a linha BLOCK_ROWS são os dois botões à direita.
+pub fn ask_move(k: Key, y: &mut usize, x: &mut usize) {
+    let keys = *y < BLOCK_ROWS;
+    (*y, *x) = match k {
+        Key::Left if keys => (*y, x.saturating_sub(1)),
+        Key::Left if *x == 0 => (BLOCK_ROWS - 1, 2),
+        Key::Left => (*y, 0),
+        Key::Right if keys && *x + 1 < block_cols(*y) => (*y, *x + 1),
+        Key::Right if keys => (BLOCK_ROWS, 0),
+        Key::Right => (*y, 1),
+        Key::Up if !keys => (BLOCK_ROWS - 2, 5),
+        Key::Up if *y + 1 == BLOCK_ROWS => (*y - 1, *x * 2),
+        Key::Up => (y.saturating_sub(1), *x),
+        Key::Down if *y + 2 == BLOCK_ROWS => (*y + 1, *x / 2),
+        Key::Down if *y + 1 == BLOCK_ROWS => (BLOCK_ROWS, 0),
+        Key::Down if keys => (*y + 1, *x),
+        _ => (*y, *x),
+    }
+}
+/// Teclas de 72 por 76; a linha n vira a linha `base + n` do foco.
+pub fn block_draw(d: &mut Dl, x: f32, y: f32, base: usize, focus: Option<(usize, usize)>) {
+    for k in 0..BLOCK_ROWS {
+        let n = block_cols(k);
+        let w = if n == 6 { 72.0 } else { 152.0 };
+        for j in 0..n {
+            let a = r(x + (w + 8.0) * j as f32, y + 84.0 * k as f32, w, 76.0);
             let on = focus == Some((k, j));
             if on {
-                d.ring(a, 8.0, 3.0, 3.0);
+                d.ring(a, 10.0, 3.0, 3.0);
             }
-            d.rect(a, 8.0, if on { WHITE } else { 0xffffff15 });
-            d.text(t, a.x + a.w / 2.0, a.mid(), 22.0, W::R, if on { DARK } else { WHITE }, A::C, a.w);
-            d.hit(a, base + k, j);
-            kx += a.w + 8.0
+            d.rect(a, 10.0, if on { WHITE } else { 0xffffff15 });
+            let (t, size) = if n == 6 { (&BLOCK[k * 6 + j..k * 6 + j + 1], 28.0) } else { (["Espaço", "Apagar", "Limpar"][j], 24.0) };
+            d.text(t, a.x + a.w / 2.0, a.mid(), size, W::M, if on { DARK } else { WHITE }, A::C, a.w);
+            d.hit(a, base + k, j)
         }
     }
 }

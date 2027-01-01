@@ -6725,8 +6725,9 @@ fn keyboard(out: &mut Scene, state: &State, assets: &Assets) {
 fn toast(out: &mut Scene, state: &State, assets: &Assets, notice: &str) {
     let start = out.draw.len();
     let notice = notice.trim_end_matches(['.', '。']);
-    let style = text(20.8, 550, -0.02);
-    let width = (assets.width(notice, style).ceil() + 42.).clamp(42., 1856.);
+    // Large enough to read from the sofa, and never wider than half the screen.
+    let style = text(27., 550, -0.02);
+    let width = (assets.width(notice, style).ceil() + 42.).clamp(42., 900.);
     let text_height =
         assets.lines(notice, style, width - 40.) as f32 * style.size * style.line_height;
     let height = 20. + text_height;

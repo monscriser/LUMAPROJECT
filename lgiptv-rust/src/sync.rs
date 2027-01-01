@@ -1,6 +1,7 @@
 //! Sincronização com o MonsServer. Quem decide o conflito é a data de cada registro.
 use crate::library::Meta;
 use crate::net::Net;
+use crate::library::leaving;
 use crate::store::Store;
 use crate::util::{J, b36, now_ms, rid};
 use serde_json::{Value, json};
@@ -70,6 +71,7 @@ pub fn status(st: &Store) -> String {
 
 pub fn merge(st: &Store, progress: &[Value], lists: &[Value]) {
     if !progress.is_empty() {
+        let mut gone = vec![];
         st.update("vod_progress", |v| {
             if !v.is_object() {
                 *v = json!({})
@@ -77,10 +79,13 @@ pub fn merge(st: &Store, progress: &[Value], lists: &[Value]) {
             let all = v.as_object_mut().unwrap();
             let mut changed = false;
             for r in progress {
-                changed |= merge_one(all, r)
+                changed |= merge_one(all, r, &mut gone)
             }
             changed
-        })
+        });
+        if !gone.is_empty() {
+            crate::library::remember(st, gone)
+        }
     }
     if !lists.is_empty() {
         st.update("vod_watchlist", |v| {
@@ -119,7 +124,8 @@ pub fn merge(st: &Store, progress: &[Value], lists: &[Value]) {
         })
     }
 }
-fn merge_one(all: &mut serde_json::Map<String, Value>, r: &Value) -> bool {
+/// `gone`: o que dá lugar a outro episódio ou terminou, para o histórico desta TV.
+fn merge_one(all: &mut serde_json::Map<String, Value>, r: &Value, gone: &mut Vec<(String, String, Value)>) -> bool {
     let ep = r.s("media_type") == "episode";
     let id = if ep { r.s("episode_id") } else { r.s("xtream_id") };
     if id.is_empty() || r.s("title").trim().to_lowercase().starts_with("canal ao vivo") {
@@ -139,11 +145,15 @@ fn merge_one(all: &mut serde_json::Map<String, Value>, r: &Value) -> bool {
     }
     let icon = Some(old.s("icon")).filter(|i| !i.is_empty()).or_else(|| all.values().filter(|e| same(e)).map(|e| e.s("icon")).find(|i| !i.is_empty())).unwrap_or_default();
     let finished = r.on("completed");
+    if finished && ep {
+        gone.extend(leaving(&json!({"type": "episode", "series_id": sid, "id": id, "dur": r.n("duration_sec"), "ts": ts, "season": r.n("season"), "episode": r.n("episode")}), true))
+    }
     if finished || matches!(r.s("manual_override").as_str(), "restart" | "unwatched") {
         let mut ch = all.remove(&key).is_some();
         if finished && ep && !r.s("next_episode_id").is_empty() {
             let nid = r.s("next_episode_id");
             let nk = format!("e:{nid}");
+            all.iter().filter(|(k, e)| **k != nk && same(e)).for_each(|(_, e)| gone.extend(leaving(e, false)));
             all.retain(|k, e| *k == nk || !same(e));
             if all.get(&nk).is_none_or(|e| e.n("ts") < ts) {
                 let nz = |a: f64, b: f64| if a > 0.0 { a } else { b };
@@ -156,6 +166,7 @@ fn merge_one(all: &mut serde_json::Map<String, Value>, r: &Value) -> bool {
     if r.n("position_sec") <= 5.0 {
         return false;
     }
+    all.iter().filter(|(k, e)| **k != key && same(e)).for_each(|(_, e)| gone.extend(leaving(e, false)));
     all.retain(|k, e| *k == key || !same(e));
     let or = |a: String, k: &str| if a.is_empty() { old.s(k) } else { a };
     let dur = if r.n("duration_sec") > 0.0 { r.n("duration_sec") } else { old.n("dur") };
@@ -333,7 +344,7 @@ mod t {
         assert_eq!(st.get("vod_progress").unwrap().as_object().unwrap().len(), 1);
         merge(&st, &[r("902", 0, now_ms() + 5, 1)], &[]);
         let p = crate::library::progress(&st, "e:903").unwrap();
-        assert!(p.on("upNext") && crate::library::progress(&st, "e:902").is_none() && p.s("ext") == "mkv");
+        assert!(p.on("upNext") && st.get("vod_progress").unwrap().get("e:902").is_none() && crate::library::progress(&st, "e:902").unwrap().on("seen") && p.s("ext") == "mkv");
     }
     #[test]
     fn listas() {

@@ -476,30 +476,37 @@ fn cinema_home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateT
         }
         out.control(target.clone(), rect, false);
     }
-    let on = state.focus == Target::HomeApps;
+    let (last, icon) = if pulso {
+        (Target::HomeApps, "grid")
+    } else {
+        (Target::HomeInputs, "input-hdmi")
+    };
+    let on = state.focus == last;
     out.shape(grid, 22., if on { WHITE } else { c(0xffffff, 0.15) });
     let fg = if on { ink } else { WHITE };
     out.icon(
         assets,
-        "grid",
-        Rect::new(
-            grid.center().0 - 21.,
-            y + if pulso { 40. } else { 19. },
-            42.,
-            42.,
-        ),
+        icon,
+        // The plug is a low, wide drawing: larger, it weighs the same as its neighbours.
+        if pulso {
+            Rect::new(grid.center().0 - 21., y + 40., 42., 42.)
+        } else {
+            Rect::new(grid.center().0 - 28., y + 12., 56., 56.)
+        },
         fg,
     );
     if !pulso {
+        let name = state.live_input().map_or("HDMI", |(_, name)| name);
+        let (name, style) = assets.fit_line(name, text(23., 550, -0.02), grid.w - 24., 16.);
         out.text(
-            "Apps",
+            name,
             Rect::new(grid.x, y + 75., grid.w, 36.),
-            text(23., 550, -0.02),
+            style,
             fg,
             true,
         );
     }
-    out.control(Target::HomeApps, grid, false);
+    out.control(last, grid, false);
 }
 
 fn movie_controls(

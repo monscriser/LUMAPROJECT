@@ -676,7 +676,12 @@ fn launcher_theme_navigation_keeps_focus_on_visible_controls() {
             s.focus.clone(),
             Target::SettingsMenu,
             Target::UniversalSearch,
-            Target::HomeApps,
+            // Horizonte has the inputs there; down from the dock still opens the apps.
+            if theme == "horizonte" {
+                Target::HomeInputs
+            } else {
+                Target::HomeApps
+            },
         ] {
             if !home.iter().any(|c| c.target == target) {
                 errors.push(format!("{theme} missing {target:?}"));
@@ -5250,4 +5255,76 @@ fn live_search_keeps_keyboard_and_opens_visible_result() {
     );
     assert!(!s.iptv_search.open && !s.text_input_active());
     assert_eq!(s.focus, Target::UniversalSearch);
+}
+
+#[test]
+fn horizonte_ends_its_dock_with_the_inputs() {
+    let mut s = ready();
+    s.preferences.home_theme = "horizonte".into();
+    s.open(0);
+    assert!(controls(&s).iter().all(|c| c.target != Target::HomeApps));
+    for _ in 0..12 {
+        s.direction(Direction::Right, &controls(&s));
+    }
+    assert_eq!(s.focus, Target::HomeInputs);
+    assert_eq!(s.activate(), vec![Effect::Inputs]);
+    s.resume_home();
+    assert_eq!(s.focus, Target::HomeInputs, "back from the list");
+    s.direction(Direction::Down, &controls(&s));
+    assert_eq!(s.page, Page::Apps);
+}
+
+#[test]
+fn the_inputs_button_becomes_the_named_device_that_is_on() {
+    let mut s = ready();
+    s.preferences.home_theme = "horizonte".into();
+    s.open(0);
+    let input = |n: u8, title: &str, signal| crate::model::Input {
+        id: format!("com.webos.app.hdmi{n}"),
+        title: title.into(),
+        port: format!("HDMI {n}"),
+        connected: Some(true),
+        signal,
+    };
+    let shown = |s: &State| {
+        scene(s)
+            .draw
+            .iter()
+            .filter_map(|d| match d {
+                crate::renderer::Draw::Text(t, ..) => Some(t.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    s.focus = Target::HomeInputs;
+    // Power on the cable alone, or a picture from something without a name: the list.
+    s.set_inputs(vec![
+        input(1, "HDMI 1", Some(true)),
+        input(2, "Console", None),
+    ]);
+    assert_eq!(s.activate(), vec![Effect::Inputs]);
+    assert!(shown(&s).iter().any(|t| t == "HDMI"));
+    s.set_inputs(vec![
+        input(1, "HDMI 1", None),
+        input(2, "Console", Some(true)),
+    ]);
+    assert_eq!(s.focus, Target::HomeInputs);
+    assert!(shown(&s).iter().any(|t| t == "Console"));
+    assert_eq!(
+        s.activate(),
+        vec![Effect::Launch("com.webos.app.hdmi2".into())]
+    );
+}
+
+#[test]
+fn the_driver_tells_a_picture_from_power_alone() {
+    use crate::platform::driver_picture;
+    let on = "link_hdmi_5v:1\nphy_lock_status:1\ntiming_active_w:2560\n";
+    assert!(driver_picture(on));
+    assert!(!driver_picture(&on.replace("status:1", "status:0")));
+    // Not opened since the TV started.
+    assert!(driver_picture(
+        "link_hdmi_5v:0\nphy_lock_status:1\ntiming_active_w:0\n"
+    ));
+    assert!(!driver_picture(""));
 }

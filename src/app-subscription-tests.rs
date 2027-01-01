@@ -182,3 +182,17 @@ fn thread_start_failures_kill_the_child() {
         );
     }
 }
+
+#[test]
+fn a_local_command_answers_like_homebrews_service() {
+    let run = |command: &str| super::local_exec(command, Duration::from_secs(5));
+    let ok = run("printf '{\"a\":1}'; echo note >&2").unwrap();
+    assert_eq!(ok["returnValue"], true);
+    assert_eq!(ok["stdoutString"], "{\"a\":1}");
+    assert_eq!(ok["stderrString"], "note\n");
+    let failed = run("echo no >&2; exit 3").unwrap();
+    assert_eq!(failed["returnValue"], false);
+    assert_eq!(failed["errorText"], "Command failed: no");
+    let late = super::local_exec("sleep 2", Duration::from_millis(50));
+    assert!(late.unwrap_err().ends_with("The TV service timed out"));
+}

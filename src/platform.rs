@@ -87,7 +87,13 @@ const HOME_RETRY_SECONDS: u64 = 5 * 60;
 pub fn home_retry_clock() -> Option<(String, u64)> {
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
-    let seconds = uptime.split_whitespace().next()?.split('.').next()?.parse().ok()?;
+    let seconds = uptime
+        .split_whitespace()
+        .next()?
+        .split('.')
+        .next()?
+        .parse()
+        .ok()?;
     Some((boot.trim().to_owned(), seconds))
 }
 
@@ -113,9 +119,7 @@ pub fn home_lifecycle_allowed(
         if marker.version.is_empty() || marker.boot.is_empty() && marker.retry_at != 0 {
             return false;
         }
-        let due = clock.is_some_and(|(boot, now)| {
-            marker.boot != boot || now >= marker.retry_at
-        });
+        let due = clock.is_some_and(|(boot, now)| marker.boot != boot || now >= marker.retry_at);
         if marker.version == version && !due {
             return false;
         }
@@ -136,7 +140,10 @@ pub fn record_home_fallback(
         boot: boot.to_owned(),
         retry_at,
     };
-    crate::storage::write_atomic(path, &serde_json::to_vec(&marker).map_err(|e| e.to_string())?)
+    crate::storage::write_atomic(
+        path,
+        &serde_json::to_vec(&marker).map_err(|e| e.to_string())?,
+    )
 }
 
 /// Whether a relaunch actually brought a staged Home (webOS 10/11) to the front. Only the
@@ -445,9 +452,13 @@ impl Platform {
                             result,
                         }
                     }
-                    Request::IptvStore => Response::IptvStore(Ok(crate::iptv_store::IptvStore::default())),
+                    Request::IptvStore => {
+                        Response::IptvStore(Ok(crate::iptv_store::IptvStore::default()))
+                    }
                     Request::Refresh => Response::Inventory(Ok((desktop_inventory.clone(), None))),
-                    Request::RefreshInputs => Response::Inputs(Ok(desktop_inventory.inputs.clone())),
+                    Request::RefreshInputs => {
+                        Response::Inputs(Ok(desktop_inventory.inputs.clone()))
+                    }
                     Request::Uninstall(id) => {
                         let result = uninstall_request(&id).map(|_| {
                             desktop_inventory.apps.retain(|app| app.id != id);
@@ -596,7 +607,8 @@ impl Platform {
     }
 
     pub fn take_dimmer_wake(&self) -> bool {
-        self.dimmer_woke.swap(false, std::sync::atomic::Ordering::Relaxed)
+        self.dimmer_woke
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn send(&self, request: Request) {
@@ -624,23 +636,14 @@ impl Platform {
 }
 
 fn uninstall_native(id: &str) -> Result<(), String> {
-    let command =
-        helper_command("uninstall-app", &[id.to_owned()])?;
-    #[cfg(all(
-        feature = "webos",
-        target_os = "linux",
-        target_arch = "arm"
-    ))]
+    let command = helper_command("uninstall-app", &[id.to_owned()])?;
+    #[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
     let result = crate::luna::call_with_timeout(
         "luna://org.webosbrew.hbchannel.service/exec",
         &json!({"command": command}),
         std::time::Duration::from_secs(20),
     );
-    #[cfg(not(all(
-        feature = "webos",
-        target_os = "linux",
-        target_arch = "arm"
-    )))]
+    #[cfg(not(all(feature = "webos", target_os = "linux", target_arch = "arm")))]
     let result = raw_call(
         "luna://org.webosbrew.hbchannel.service/exec",
         &json!({"command": command}),
@@ -658,11 +661,8 @@ fn uninstall_native(id: &str) -> Result<(), String> {
             if attempt > 0 {
                 thread::sleep(std::time::Duration::from_millis(500));
             }
-            let check = inventory_read(
-                "luna://com.webos.applicationManager/listApps",
-                "apps",
-            )
-            .and_then(|apps| inventory_confirms_removal(&apps, id));
+            let check = inventory_read("luna://com.webos.applicationManager/listApps", "apps")
+                .and_then(|apps| inventory_confirms_removal(&apps, id));
             match check {
                 Ok(true) => {
                     confirmed = true;
@@ -897,7 +897,10 @@ fn set_dimmer(
             dimension: None,
             pwm_duty: Some(170),
         });
-        let es = if b.energy_saving.is_empty() || b.energy_saving == "max" || b.energy_saving == "screen_off" {
+        let es = if b.energy_saving.is_empty()
+            || b.energy_saving == "max"
+            || b.energy_saving == "screen_off"
+        {
             "off"
         } else {
             b.energy_saving.as_str()
@@ -1040,6 +1043,47 @@ fn screen_off_timer(minutes: Option<u32>) -> Result<u32, String> {
                 None => Err("The TV did not return its Soneca".to_owned()),
             }
         }
+    }
+}
+
+/// The input key of the TV's remote, 249, pressed and let go as the kernel's own reader sees it:
+/// the TV opens its list of inputs.
+fn input_key() -> Vec<u8> {
+    let event = |kind: u16, code: u16, value: i32| {
+        // The time comes first; the kernel fills it in.
+        let mut e = vec![0; 2 * size_of::<usize>()];
+        e.extend(kind.to_ne_bytes());
+        e.extend(code.to_ne_bytes());
+        e.extend(value.to_ne_bytes());
+        e
+    };
+    [
+        event(1, 249, 1),
+        event(0, 0, 0),
+        event(1, 249, 0),
+        event(0, 0, 0),
+    ]
+    .concat()
+}
+/// Opens the list of inputs over the home screen.
+pub fn open_inputs() {
+    let press = || {
+        let remote = (0..32).find(|n| {
+            let name = format!("/sys/class/input/event{n}/device/name");
+            std::fs::read_to_string(name).is_ok_and(|n| n.trim() == "LGE RCU")
+        })?;
+        let device = format!("/dev/input/event{remote}");
+        let mut device = std::fs::OpenOptions::new().write(true).open(device).ok()?;
+        std::io::Write::write_all(&mut device, &input_key()).ok()
+    };
+    if press().is_none() {
+        // Without the right to press keys the list has to be asked for.
+        std::thread::spawn(|| {
+            let list = json!({"appId": "com.webos.app.quickinputpicker"});
+            if let Err(error) = call("com.webos.service.systemUIManager/launch", list) {
+                eprintln!("Input list: {error}")
+            }
+        });
     }
 }
 
@@ -1396,6 +1440,62 @@ pub fn normalize_apps(raw: &Value) -> Result<Vec<App>, String> {
     Ok(apps)
 }
 
+/// Whether the HDMI driver has a picture on this port. A cable may have power with its device off.
+fn hdmi_picture(number: u8) -> bool {
+    let file = format!("/proc/lgtv-driver/hdmi_status/hdmi.p{}", number - 1);
+    std::fs::read(file).is_ok_and(|text| driver_picture(&String::from_utf8_lossy(&text)))
+}
+pub fn driver_picture(text: &str) -> bool {
+    let is = |key: &str| {
+        text.lines()
+            .filter_map(|line| line.trim().strip_prefix(key)?.strip_prefix(':'))
+            .filter_map(|n| n.trim().parse::<u32>().ok())
+            .any(|n| n > 0)
+    };
+    // The size of the picture is 0 until the input is opened once after the TV starts.
+    is("phy_lock_status")
+}
+
+/// LGIPTV fills in what the provider leaves out of its episodes with the owner's own TMDB key. Only
+/// the user of that app can read it, and it goes when the key does.
+#[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
+pub fn share_tmdb_key(key: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown};
+    let folder = std::path::Path::new("/media/developer/com.sharktie.iptv/dados");
+    let file = folder.join("tmdb_key.json");
+    let share = || -> std::io::Result<()> {
+        let Ok(owner) = std::fs::metadata(folder) else {
+            return Ok(());
+        };
+        if key.trim().is_empty() {
+            return match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        let text = json!(key.trim()).to_string();
+        if std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
+            return Ok(());
+        }
+        // LGIPTV clears what is left of these when it opens.
+        let part = folder.join("tmdb_key.tmp-monsluma");
+        let _ = std::fs::remove_file(&part);
+        // A new file only: this runs as root in a folder that belongs to the app.
+        let mut new = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&part)?;
+        new.write_all(text.as_bytes())?;
+        fchown(&new, Some(owner.uid()), Some(owner.gid()))?;
+        std::fs::rename(&part, &file)
+    };
+    if let Err(error) = share() {
+        eprintln!("LGIPTV key: {error}");
+    }
+}
+
 pub fn normalize_inputs(raw: &Value) -> Result<Vec<Input>, String> {
     let entries = raw
         .as_array()
@@ -1439,7 +1539,12 @@ pub fn normalize_inputs(raw: &Value) -> Result<Vec<Input>, String> {
             id: id.into(),
             title: title(entry.get("label").and_then(Value::as_str), &port),
             port,
-            signal: entry.get("hdmiSignalExist").and_then(Value::as_bool),
+            // webOS 5 does not say; the driver does.
+            signal: if hdmi_picture(number) {
+                Some(true)
+            } else {
+                entry.get("hdmiSignalExist").and_then(Value::as_bool)
+            },
             // Some firmware reports `connected: true` for every existing port;
             // `hdmiPlugIn` is the actual cable state where it is provided.
             connected: entry

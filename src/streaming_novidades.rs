@@ -508,7 +508,9 @@ fn fold_ascii_lower(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         let mapped = match ch {
-            'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'a',
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' | 'Å' => {
+                'a'
+            }
             'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
             'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
             'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => 'o',
@@ -767,9 +769,7 @@ impl StreamingNovidadesService {
         });
     }
 
-    pub fn try_recv(
-        &self,
-    ) -> Result<Result<NovidadesFetchResult, String>, mpsc::TryRecvError> {
+    pub fn try_recv(&self) -> Result<Result<NovidadesFetchResult, String>, mpsc::TryRecvError> {
         self.replies.try_recv()
     }
 }
@@ -820,8 +820,7 @@ fn run_fetch_at(
             .releases
             .iter()
             .filter(|r| {
-                parse_ymd_days(&r.added_date)
-                    .is_some_and(|d| (today - d) <= ROLLING_WINDOW_DAYS)
+                parse_ymd_days(&r.added_date).is_some_and(|d| (today - d) <= ROLLING_WINDOW_DAYS)
             })
             .cloned()
             .collect();
@@ -982,10 +981,7 @@ fn fetch_justwatch_day(
         let Some(node) = edge.get("node") else {
             continue;
         };
-        let obj_type = node
-            .get("objectType")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let obj_type = node.get("objectType").and_then(Value::as_str).unwrap_or("");
         let offers = node.get("offers").and_then(Value::as_array);
         let platforms = extract_flatrate_platforms(offers);
         if platforms.is_empty() {
@@ -1188,7 +1184,11 @@ fn fetch_tmdb_fallback(
             && let Some(results) = json.get("results").and_then(Value::as_array)
         {
             for item in results.iter().take(15) {
-                let title = item.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                let title = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
                 if title.is_empty() {
                     continue;
                 }
@@ -1275,7 +1275,10 @@ mod tests {
     fn a_failed_refresh_keeps_the_old_date_and_asks_again() {
         let dir = std::env::temp_dir().join(format!("luma-novidades-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let release = StreamingRelease {
             id: "m:1".into(),
             media_type: ReleaseMediaType::Movie,

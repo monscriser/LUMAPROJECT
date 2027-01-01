@@ -242,12 +242,8 @@ impl Replay {
     pub fn key(&mut self, a: &mut App, k: Key) -> bool {
         if let Some((q, y, x)) = &mut self.kbd {
             match k {
-                Key::Up => *y = y.saturating_sub(1),
-                Key::Down => *y = (*y + 1).min(3),
-                Key::Left => *x = x.saturating_sub(1),
-                Key::Right => *x += 1,
                 Key::Digit(d) => q.push((b'0' + d) as char),
-                Key::Ok if *y < 3 => kb_type(q, *y, *x),
+                Key::Ok if *y < BLOCK_ROWS => block_type(q, *y, *x),
                 Key::Ok | Key::Back => {
                     let (q, _, x) = self.kbd.take().unwrap();
                     if k == Key::Ok && x == 0 {
@@ -256,11 +252,9 @@ impl Replay {
                         self.build(a);
                         self.z = Z::Side(false)
                     }
-                    return true;
                 }
-                _ => {}
+                _ => ask_move(k, y, x),
             }
-            *x = (*x).min(if *y < 3 { 12 } else { 1 });
             return true;
         }
         let side = self.rows.get(self.si).cloned();

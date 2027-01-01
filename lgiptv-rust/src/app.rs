@@ -136,6 +136,10 @@ pub struct App {
     pub version: &'static str,
 }
 
+/// O pedido de abertura é só para ficar pronto, sem aparecer. Vem direto ou dentro de "parameters".
+pub fn waits(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw).is_ok_and(|p| p["fundo"] == true || p["parameters"]["fundo"] == true)
+}
 impl App {
     pub fn new(st: Store, media: Box<dyn Backend>, wake: Wake, ext: Option<String>) -> App {
         let net = Net::new();
@@ -482,7 +486,7 @@ impl App {
         }
         let Some(o) = p.as_object() else { return };
         let (act, mode) = (p.s("action"), p.s("mode"));
-        let blank = o.keys().all(|k| matches!(k.as_str(), "lastInput" | "reason" | "@system_native_app"));
+        let blank = o.keys().all(|k| matches!(k.as_str(), "lastInput" | "reason" | "@system_native_app" | "fundo"));
         let or = |ks: &[&str]| ks.iter().map(|k| p.s(k)).find(|s| !s.trim().is_empty()).unwrap_or_default().trim().to_string();
         if act == "open_live" {
             self.go_home();
@@ -582,5 +586,18 @@ impl App {
         self.home.drawer = None;
         self.setup = None;
         self.refresh()
+    }
+}
+
+#[cfg(test)]
+mod waiting {
+    #[test]
+    fn only_a_request_to_get_ready_waits() {
+        for yes in [r#"{"fundo":true}"#, r#"{"parameters":{"fundo":true}}"#] {
+            assert!(super::waits(yes))
+        }
+        for no in ["", "{}", "[1]", r#"{"fundo":false}"#, r#"{"parameters":{"action":"open_live"}}"#] {
+            assert!(!super::waits(no))
+        }
     }
 }

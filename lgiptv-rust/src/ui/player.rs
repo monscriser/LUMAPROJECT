@@ -133,6 +133,8 @@ pub struct Player {
     found: Option<Result<Vec<Found>, String>>,
     prefs_done: bool,
     pub segs: Vec<Seg>,
+    /// o pulo que está na tela
+    offer: Option<usize>,
     fetched: Vec<Seg>,
     /// achados na legenda
     heard: Vec<Seg>,
@@ -203,6 +205,7 @@ impl Player {
             found: None,
             prefs_done: false,
             segs: vec![],
+            offer: None,
             fetched: vec![],
             heard: vec![],
             learn: None,
@@ -277,7 +280,7 @@ impl Player {
     }
     /// Pulo disponível agora: (tipo, vira "próximo episódio").
     fn pill(&self, t: f64) -> Option<(usize, bool)> {
-        if self.seek.is_some() || self.state == State::Ended {
+        if self.seek.is_some() || !matches!(self.state, State::Playing | State::Paused) {
             return None;
         }
         let osd = t < self.osd;
@@ -927,6 +930,18 @@ impl App {
         let Some(p) = &mut self.player else { return };
         let osd = p.osd_on(t);
         let cue = subs::active(&p.cues, p.pos - p.look.delay).fold(0usize, |a, c| a * 31 + (c.start * 100.0) as usize + 1);
+        // O pulo que aparece já fica pronto para o OK, a menos que se esteja em outro botão.
+        let offer = p.pill(t).map(|x| x.0);
+        if offer != p.offer {
+            p.offer = offer;
+            if offer.is_some() && p.focus == F::Play && p.state == State::Playing {
+                p.focus = F::Skip;
+                self.dirty = true
+            } else if offer.is_none() && p.focus == F::Skip {
+                p.focus = F::Play;
+                self.dirty = true
+            }
+        }
         let sig = (if osd { p.shown() as i64 } else { -1 }, cue, p.pill(t).map_or(String::new(), |x| format!("{x:?}")), if p.next_at > 0.0 { (p.next_at - t).ceil() as i64 } else { -1 });
         if sig != p.sig {
             p.sig = sig;

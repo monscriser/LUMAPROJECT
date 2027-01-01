@@ -34,7 +34,8 @@ pub mod discovery {
     use serde::{Deserialize, Serialize};
     use std::{io::Read, sync::mpsc, thread, time::Duration};
 
-    const FEED: &str = "https://github.com/monscriser/LUMAPROJECT/releases/latest/download/repo.json";
+    const FEED: &str =
+        "https://github.com/monscriser/LUMAPROJECT/releases/latest/download/repo.json";
     const LIMIT: usize = 256 * 1024;
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -303,7 +304,8 @@ use std::{
     time::Instant,
 };
 
-pub const FEED: &str = "https://github.com/monscriser/LUMAPROJECT/releases/latest/download/repo.json";
+pub const FEED: &str =
+    "https://github.com/monscriser/LUMAPROJECT/releases/latest/download/repo.json";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// Only IPKs from this project's own release assets are installed.
 const RELEASES: &str = "https://github.com/monscriser/LUMAPROJECT/releases/download/";
@@ -646,8 +648,7 @@ mod tests {
         }}]})
     }
 
-    const URL: &str =
-        "https://github.com/monscriser/LUMAPROJECT/releases/download/v9.0.0/com.monsluma_9.0.0_arm.ipk";
+    const URL: &str = "https://github.com/monscriser/LUMAPROJECT/releases/download/v9.0.0/com.monsluma_9.0.0_arm.ipk";
 
     #[test]
     fn attempt_paths_are_private_unique_and_results_are_terminal_only_when_finished() {

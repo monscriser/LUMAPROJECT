@@ -13,7 +13,9 @@ fn custom(index: u32) -> Wallpaper {
 #[test]
 fn theme_wallpapers_include_midnight_and_removed_selections_migrate() {
     assert!(BACKGROUNDS.contains(&("midnight", "Midnight")));
-    for theme in crate::model::THEMES { assert!(BACKGROUNDS.contains(&theme)); }
+    for theme in crate::model::THEMES {
+        assert!(BACKGROUNDS.contains(&theme));
+    }
     assert_eq!(Preferences::default().background, "geada");
     for removed in [
         "dunes",
@@ -359,7 +361,10 @@ fn former_exclusions_are_ignored_and_only_the_on_off_state_is_saved() {
     .unwrap();
     let mut state = State::new(preferences);
     state.preferences.sanitize();
-    assert_eq!(state.preferences.background, crate::model::DEFAULT_BACKGROUND);
+    assert_eq!(
+        state.preferences.background,
+        crate::model::DEFAULT_BACKGROUND
+    );
     state.preferences.deleted_backgrounds = only_midnight().preferences.deleted_backgrounds;
     state.preferences.background = "midnight".into();
     state.set_wallpapers(vec![custom(1)]);

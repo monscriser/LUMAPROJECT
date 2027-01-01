@@ -138,6 +138,8 @@ enum Art {
     #[default]
     Icon,
 }
+/// Linhas de títulos à vista na busca.
+const FOUND: usize = 3;
 impl App {
     pub fn fix_home_focus(&mut self) {
         let h = &mut self.home;
@@ -195,10 +197,14 @@ impl App {
     }
     fn first(&self) -> usize {
         match self.home.tab {
-            5 => 4,
+            5 => 1 + BLOCK_ROWS,
             4 => 1,
             _ => 2,
         }
+    }
+    /// Títulos por linha: na busca o teclado ocupa a esquerda.
+    fn grid_w(&self) -> usize {
+        if self.home.tab == 5 { 3 } else { 4 }
     }
     fn grid_n(&self) -> usize {
         if self.home.tab == 4 { self.home.wl.len() } else { self.home.items.len() }
@@ -226,12 +232,12 @@ impl App {
             6 => (y <= 3) as usize,
             t => {
                 let f = self.first();
-                if t == 5 && y < 4 {
-                    kb_cols(y - 1)
+                if t == 5 && y < f {
+                    block_cols(y - 1)
                 } else if t != 4 && t != 5 && y == 1 {
                     4
                 } else {
-                    self.grid_n().saturating_sub((y - f) * 4).min(4)
+                    self.grid_n().saturating_sub((y - f) * self.grid_w()).min(self.grid_w())
                 }
             }
         }
@@ -460,8 +466,11 @@ impl App {
                 }
                 .into();
                 a.home.items = Arc::new(l);
-                if a.home.y >= 4 && a.home_cols(a.home.y) == 0 {
-                    (a.home.y, a.home.x) = (3, 0)
+                if a.home.y >= a.first() {
+                    match a.home_cols(a.home.y) {
+                        0 => (a.home.y, a.home.x) = (1, 0),
+                        n => a.home.x = a.home.x.min(n - 1),
+                    }
                 }
             },
         )
@@ -667,6 +676,18 @@ impl App {
             Key::Ok | Key::Play | Key::Toggle => self.home_ok(),
             Key::Left | Key::Right if tab == 6 && y == 3 => self.next_format(if k == Key::Left { 2 } else { 1 }),
             Key::Left if tab == 1 && (1..8).contains(&y) && x == 0 => self.open_drawer(),
+            Key::Left if tab == 5 && y >= self.first() && x == 0 => {
+                // Volta à tecla que está na altura do título.
+                let seen = (y - self.first()).min(FOUND - 1);
+                (self.home.y, self.home.x) = (2 + 2 * seen, 5)
+            }
+            Key::Right if tab == 5 && (1..self.first()).contains(&y) && x + 1 == self.home_cols(y) => {
+                let n = self.grid_n();
+                if n > 0 {
+                    let row = ((y - 1) * FOUND / BLOCK_ROWS).min((n - 1) / self.grid_w());
+                    (self.home.y, self.home.x) = (self.first() + row, 0)
+                }
+            }
             Key::Left => self.home.x = x.saturating_sub(1),
             Key::Right => self.home.x = (x + 1).min(self.home_cols(y).max(1) - 1),
             Key::Up | Key::Down => self.vertical(k == Key::Down),
@@ -722,7 +743,17 @@ impl App {
         if y == 0 && !down {
             return;
         }
-        let next = if down { y + 1 } else { y - 1 };
+        // Na busca, teclado e títulos ficam lado a lado: de um não se desce para o outro.
+        if tab == 5 && y == BLOCK_ROWS && down {
+            return;
+        }
+        let next = if down {
+            y + 1
+        } else if tab == 5 && y == self.first() {
+            0
+        } else {
+            y - 1
+        };
         let n = self.home_cols(next);
         if n == 0 {
             return;
@@ -741,6 +772,10 @@ impl App {
             }
         } else if y == 0 {
             0
+        } else if tab == 5 && next == BLOCK_ROWS {
+            x / 2
+        } else if tab == 5 && y == BLOCK_ROWS {
+            x * 2
         } else {
             x
         };
@@ -810,12 +845,12 @@ impl App {
                 2 => self.shift_cat(true),
                 _ => self.open_drawer(),
             },
-            5 if y < 4 => {
-                kb_type(&mut self.home.query, y - 1, x);
+            5 if y < self.first() => {
+                block_type(&mut self.home.query, y - 1, x);
                 self.search()
             }
             _ => {
-                let i = (y - self.first()) * 4 + x;
+                let i = (y - self.first()) * self.grid_w() + x;
                 let it = if tab == 4 { self.home.wl.get(i) } else { self.home.items.get(i) }.cloned();
                 if let Some(it) = it {
                     self.open_detail(it, None)
@@ -1158,44 +1193,76 @@ impl App {
             6 => self.draw_settings(d),
             _ => {
                 let first = self.first();
-                let (mut top, mut th, mut count) = (223.0, 188.0, 3);
                 if tab == 5 {
-                    let f = (1..4).contains(&self.home.y).then(|| (self.home.y - 1, self.home.x));
-                    kb_draw(d, 80.0, 135.0, 1440.0, &self.home.query, "Qual título você quer assistir?", 1, f);
-                    (top, th, count) = (433.0, 178.0, 2);
-                    if self.home.query.is_empty() {
-                        d.text("Novidades da semana", 80.0, 427.0, 24.0, W::B, WHITE, A::L, 600.0);
-                        top = 460.0
-                    }
+                    return self.draw_search(d);
                 } else if tab != 4 {
                     self.draw_picker(d)
                 }
                 let n = self.grid_n();
-                let off = (self.home.y + 1).saturating_sub(first + count) * 4;
+                let off = (self.home.y + 1).saturating_sub(first + 3) * 4;
                 // Uma linha a mais para baixo já começa a carregar.
-                for j in off..(off + 4 * (count + 1)).min(n) {
+                for j in off..(off + 16).min(n) {
                     let it = if tab == 4 { self.home.wl[j].clone() } else { self.home.items[j].clone() };
                     let t = self.cover_of(&it, tab == 4);
                     let k = j - off;
-                    if k >= 4 * count {
+                    if k >= 12 {
                         continue;
                     }
-                    let a = r(80.0 + 360.0 * (k % 4) as f32, top + (th + 30.0) * (k / 4) as f32, 336.0, th);
+                    let a = r(80.0 + 360.0 * (k % 4) as f32, 223.0 + 218.0 * (k / 4) as f32, 336.0, 188.0);
                     let on = self.home.drawer.is_none() && self.home.y == first + j / 4 && self.home.x == j % 4;
-                    let sub = format!("{}{}", if it.kind == Kind::Series { "Série" } else { "Filme" }, if it.year > 0 { format!(" · {}", it.year) } else { String::new() });
-                    tile(d, a, &it.name, &sub, t, on);
+                    tile(d, a, &it.name, &kind_year(&it), t, on);
                     d.hit(a, first + j / 4, j % 4)
                 }
                 if tab == 4 && n == 0 {
                     d.text("Abra um título e selecione + para salvá-lo.", 80.0, 262.0, 22.0, W::R, DIM, A::L, 1200.0);
                 }
                 if !status.is_empty() {
-                    d.text(&status, 80.0, if tab == 5 { 550.0 } else { 395.0 }, 22.0, W::R, DIM, A::L, 1440.0);
+                    d.text(&status, 80.0, 395.0, 22.0, W::R, DIM, A::L, 1440.0);
                 }
             }
         }
         if tab == 1 && !status.is_empty() {
             d.text(&status, 80.0, 395.0, 22.0, W::R, DIM, A::L, 1440.0);
+        }
+    }
+    /// Busca: o que foi digitado em cima, teclado à esquerda e títulos à direita, com a mesma altura.
+    fn draw_search(&mut self, d: &mut Dl) {
+        let (y, x, first, w) = (self.home.y, self.home.x, self.first(), self.grid_w());
+        let q = self.home.query.clone();
+        d.icon("search", 98.0, 166.0, 34.0, if q.is_empty() { DIM } else { WHITE });
+        let (t, c) = if q.is_empty() { ("Qual título você quer assistir?", DIM) } else { (q.as_str(), WHITE) };
+        let len = d.text(t, 136.0, 166.0, 42.0, W::M, c, A::L, 1360.0);
+        if !q.is_empty() {
+            d.rect(r(136.0 + len + 6.0, 145.0, 3.0, 42.0), 1.5, PINK)
+        }
+        d.rect(r(80.0, 206.0, 1440.0, 2.0), 0.0, 0xffffff2e);
+        block_draw(d, 80.0, 235.0, 1, (1..first).contains(&y).then(|| (y - 1, x)));
+        let n = self.grid_n();
+        let head = if !self.home.status.is_empty() {
+            self.home.status.clone()
+        } else if n == 0 {
+            String::new()
+        } else if q.is_empty() {
+            "Novidades da semana".into()
+        } else {
+            "Resultados".into()
+        };
+        d.text(&head, 600.0, 249.0, 24.0, W::B, WHITE, A::L, 920.0);
+        let off = (y + 1).saturating_sub(first + FOUND) * w;
+        for j in off..(off + w * (FOUND + 1)).min(n) {
+            let it = self.home.items[j].clone();
+            let t = self.cover_of(&it, false);
+            let k = j - off;
+            if k >= w * FOUND {
+                continue;
+            }
+            let a = r(600.0 + 314.7 * (k % w) as f32, 279.0 + 186.7 * (k / w) as f32, 290.6, 162.6);
+            tile(d, a, "", &kind_year(&it), t, y == first + j / w && x == j % w);
+            // O ano já está na linha de baixo; nome comprido usa duas linhas.
+            let name = it.name.strip_suffix(&format!(" ({})", it.year)).unwrap_or(&it.name);
+            let two = d.tw(name, 24.0, W::B) > a.w - 36.0;
+            d.para(name, a.x + 18.0, a.bottom() - if two { 88.0 } else { 60.0 }, 24.0, W::B, WHITE, a.w - 36.0, 2, 28.0);
+            d.hit(a, first + j / w, j % w)
         }
     }
     fn draw_picker(&mut self, d: &mut Dl) {
@@ -1418,6 +1485,9 @@ pub fn veil(d: &mut Dl) {
     d.vgrad(r(0.0, 351.0, 1600.0, 279.0), 0.0, 0x080b1200, 0x080b12e3);
     d.vgrad(r(0.0, 630.0, 1600.0, 135.0), 0.0, 0x080b12e3, 0x080b12ff);
     d.rect(r(0.0, 765.0, 1600.0, 135.0), 0.0, BG)
+}
+fn kind_year(it: &Item) -> String {
+    format!("{}{}", if it.kind == Kind::Series { "Série" } else { "Filme" }, if it.year > 0 { format!(" · {}", it.year) } else { String::new() })
 }
 pub fn tile(d: &mut Dl, a: R, name: &str, sub: &str, t: Option<(u32, f32, f32)>, focus: bool) {
     if focus {

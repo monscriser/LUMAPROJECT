@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const ELEVATED: &str = "luna://org.webosbrew.hbchannel.service/exec";
 const MAX_REPLY: usize = 2 * 1024 * 1024;
 
 // Layout from the NDK's public luna-service2/lunaservice.h.
@@ -233,6 +234,13 @@ pub fn call(uri: &str, payload: &Value) -> Result<Value, String> {
 }
 
 pub fn call_with_timeout(uri: &str, payload: &Value, timeout: Duration) -> Result<Value, String> {
+    // SAFETY: geteuid has no preconditions.
+    if uri == ELEVATED
+        && unsafe { libc::geteuid() } == 0
+        && let Some(command) = payload.get("command").and_then(Value::as_str)
+    {
+        return app_subscription::local_exec(command, timeout);
+    }
     Connection::open()?.request(uri, payload, timeout)
 }
 
