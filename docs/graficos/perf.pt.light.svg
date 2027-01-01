@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="350" viewBox="0 0 820 350" role="img">
+  <rect x="0.5" y="0.5" width="819" height="349" rx="12" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="28" y="38" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="18" font-weight="700">Latência por tecla no LGIPTV: Web vs Rust nativo</text>
+  <text x="28" y="59" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5">LG 55UN7100PSA (webOS 5.6.2) · Mesma sequência de teclas · Menor é melhor (ms)</text>
+  <rect x="28" y="75" width="12" height="12" rx="3" fill="#8c959f"/>
+  <text x="46" y="85" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">Versão Web anterior</text>
+  <rect x="210" y="75" width="12" height="12" rx="3" fill="#0969da"/>
+  <text x="228" y="85" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" font-weight="600">LGIPTV 1.2.6 (Rust)</text>
+  <line x1="205.0" y1="100" x2="205.0" y2="292" stroke="#e6ebf1" stroke-width="1"/>
+  <text x="205.0" y="308" text-anchor="middle" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11">0 ms</text>
+  <line x1="318.8" y1="100" x2="318.8" y2="292" stroke="#e6ebf1" stroke-width="1"/>
+  <text x="318.8" y="308" text-anchor="middle" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11">40 ms</text>
+  <line x1="432.5" y1="100" x2="432.5" y2="292" stroke="#e6ebf1" stroke-width="1"/>
+  <text x="432.5" y="308" text-anchor="middle" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11">80 ms</text>
+  <line x1="546.2" y1="100" x2="546.2" y2="292" stroke="#e6ebf1" stroke-width="1"/>
+  <text x="546.2" y="308" text-anchor="middle" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11">120 ms</text>
+  <line x1="660.0" y1="100" x2="660.0" y2="292" stroke="#e6ebf1" stroke-width="1"/>
+  <text x="660.0" y="308" text-anchor="middle" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11">160 ms</text>
+  <text x="192" y="132" text-anchor="end" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600">Início (média)</text>
+  <rect x="205" y="112" width="68.2" height="15" rx="4" fill="#8c959f"/>
+  <text x="280.2" y="124" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5">24 ms</text>
+  <rect x="205" y="131" width="22.8" height="15" rx="4" fill="#0969da"/>
+  <text x="234.8" y="143" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">8 ms</text>
+  <rect x="682" y="118" width="112" height="22" rx="11" fill="#ddf4ff"/>
+  <text x="738" y="133" text-anchor="middle" fill="#0969da" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">3,0x mais rápido</text>
+  <text x="192" y="178" text-anchor="end" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600">Filmes (média)</text>
+  <rect x="205" y="158" width="73.9" height="15" rx="4" fill="#8c959f"/>
+  <text x="285.9" y="170" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5">26 ms</text>
+  <rect x="205" y="177" width="17.1" height="15" rx="4" fill="#0969da"/>
+  <text x="229.1" y="189" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">6 ms</text>
+  <rect x="682" y="164" width="112" height="22" rx="11" fill="#ddf4ff"/>
+  <text x="738" y="179" text-anchor="middle" fill="#0969da" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">4,3x mais rápido</text>
+  <text x="192" y="224" text-anchor="end" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600">Início (5% mais lentos)</text>
+  <rect x="205" y="204" width="119.4" height="15" rx="4" fill="#8c959f"/>
+  <text x="331.4" y="216" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5">42 ms</text>
+  <rect x="205" y="223" width="31.3" height="15" rx="4" fill="#0969da"/>
+  <text x="243.3" y="235" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">11 ms</text>
+  <rect x="682" y="210" width="112" height="22" rx="11" fill="#ddf4ff"/>
+  <text x="738" y="225" text-anchor="middle" fill="#0969da" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">3,8x mais rápido</text>
+  <text x="192" y="270" text-anchor="end" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600">Filmes (5% mais lentos)</text>
+  <rect x="205" y="250" width="429.4" height="15" rx="4" fill="#8c959f"/>
+  <text x="641.4" y="262" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5">151 ms</text>
+  <rect x="205" y="269" width="22.8" height="15" rx="4" fill="#0969da"/>
+  <text x="234.8" y="281" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">8 ms</text>
+  <rect x="682" y="256" width="112" height="22" rx="11" fill="#ddf4ff"/>
+  <text x="738" y="271" text-anchor="middle" fill="#0969da" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="700">18,9x mais rápido</text>
+  <text x="28" y="334" fill="#656d76" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">Primeira tela: 0,5 a 0,7 s · Memória em 30 min: 27 a 29 MB</text>
+</svg>
