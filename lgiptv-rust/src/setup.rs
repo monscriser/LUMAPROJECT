@@ -126,11 +126,13 @@ pub fn save(st: &Store, net: &Net, v: &Value) -> Result<String, String> {
         if raw_url.is_empty() {
             return Err("Informe o endereço do MonsServer.".into());
         }
-        let base = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
-            raw_url.trim_end_matches('/').to_string()
+        let trimmed = raw_url.trim_end_matches('/');
+        let base = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            trimmed.to_string()
         } else {
-            format!("https://{}", raw_url.trim_end_matches('/'))
+            format!("https://{trimmed}")
         };
+        let base = base.strip_suffix("/v1").unwrap_or(&base).trim_end_matches('/').to_string();
         let code = t("ms_codigo").to_ascii_uppercase();
         let dev = Some(t("ms_nome")).filter(|n| !n.is_empty()).unwrap_or("LG webOS TV".into());
         let ver = env!("CARGO_PKG_VERSION");

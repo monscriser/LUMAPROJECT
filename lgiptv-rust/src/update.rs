@@ -136,6 +136,16 @@ pub fn sha256_hex(data: &[u8]) -> String {
     h.iter().map(|v| format!("{v:08x}")).collect()
 }
 
+/// Diretório temporário compartilhado entre o jail do app e o host webOS.
+#[cfg_attr(not(feature = "webos"), allow(dead_code))]
+fn stage_parent() -> std::path::PathBuf {
+    let shared = std::path::Path::new("/media/developer/temp");
+    if shared.is_dir() || std::fs::create_dir_all(shared).is_ok() {
+        return shared.to_path_buf();
+    }
+    std::env::temp_dir()
+}
+
 pub fn install(net: &Net, rel: &Release) -> Result<String, String> {
     if !AUTO_UPDATE_ENABLED {
         return Err("Atualização automática desativada nesta compilação.".into());
@@ -146,24 +156,43 @@ pub fn install(net: &Net, rel: &Release) -> Result<String, String> {
     }
     #[cfg(feature = "webos")]
     {
-        let dir = std::env::temp_dir().join(format!("lgiptv-upd-{}", crate::util::now_ms()));
+        let dir = stage_parent().join(format!("lgiptv-upd-{}", crate::util::now_ms()));
         std::fs::create_dir_all(&dir).map_err(|_| "Sem espaço temporário na TV.")?;
         let ipk = dir.join("lgiptv.ipk");
-        std::fs::write(&ipk, bytes.as_slice()).map_err(|_| "Não foi possível gravar o pacote na TV.")?;
+        if std::fs::write(&ipk, bytes.as_slice()).is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err("Não foi possível gravar o pacote na TV.".into());
+        }
         let id = crate::webos::app_id();
         let ipk_str = ipk.to_string_lossy();
+        let dir_str = dir.to_string_lossy();
         let script = format!(
-            "luna-send -i -w 180000 luna://com.webos.appInstallService/dev/install '{{\"id\":\"{id}\",\"ipkUrl\":\"{ipk_str}\",\"subscribe\":true}}' >/tmp/lgiptv-upd.log 2>&1; rm -rf '{dir}'; luna-send -n 1 luna://com.webos.applicationManager/launch '{{\"id\":\"{id}\"}}' >/dev/null 2>&1",
-            dir = dir.display()
+            "OUT=/tmp/lgiptv-upd.log; : >\"$OUT\"; \
+             luna-send -i -w 180000 luna://com.webos.appInstallService/dev/install '{{\"id\":\"{id}\",\"ipkUrl\":\"{ipk_str}\",\"subscribe\":true}}' >>\"$OUT\" 2>&1 </dev/null & \
+             PID=$!; i=0; \
+             while [ $i -lt 180 ]; do \
+               grep -q '\"state\": *\"installed\"' \"$OUT\" && break; \
+               grep -q -E '\"returnValue\": *false|\"state\": *\"[^\"]*(fail|error|cancel)' \"$OUT\" && break; \
+               kill -0 \"$PID\" 2>/dev/null || break; \
+               i=$((i + 1)); sleep 1; \
+             done; \
+             kill \"$PID\" 2>/dev/null || true; wait \"$PID\" 2>/dev/null || true; \
+             rm -rf '{dir_str}'; \
+             luna-send -n 1 luna://com.webos.applicationManager/launch '{{\"id\":\"{id}\"}}' >/dev/null 2>&1"
         );
         let cmd = format!("systemd-run --unit=lgiptv-upd-{} --collect /bin/sh -c '{}'", crate::util::now_ms(), script.replace('\'', "'\\''"));
         let payload = serde_json::json!({"command": cmd}).to_string();
         let status = std::process::Command::new("luna-send")
             .args(["-n", "1", "-w", "15000", "luna://org.webosbrew.hbchannel.service/exec", &payload])
-            .status()
-            .map_err(|_| "Homebrew Channel indisponível para instalar a atualização.")?;
-        if !status.success() {
-            return Err("A TV recusou iniciar a instalação.".into());
+            .status();
+        let ok = status.as_ref().is_ok_and(|s| s.success());
+        if !ok {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(if status.is_err() {
+                "Homebrew Channel indisponível para instalar a atualização."
+            } else {
+                "A TV recusou iniciar a instalação."
+            }.into());
         }
         Ok(format!("Instalando versão {}. O app vai reabrir.", rel.version))
     }

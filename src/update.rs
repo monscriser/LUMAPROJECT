@@ -311,7 +311,8 @@ pub const FEED: &str =
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// Only IPKs from this project's own release assets are installed.
 const RELEASES: &str = "https://github.com/monscriser/LUMAPROJECT/releases/download/";
-/// A fresh directory per attempt; never truncate a predictable path in shared /tmp.
+/// A fresh directory per attempt; prefers /media/developer/temp on webOS so host root helpers
+/// (hbchannel/exec) can read IPKs even when the app runs inside a webOS jail.
 fn download_directory() -> Result<(String, PathBuf), String> {
     use ring::rand::SecureRandom;
     use std::os::unix::fs::DirBuilderExt;
@@ -320,7 +321,13 @@ fn download_directory() -> Result<(String, PathBuf), String> {
         .fill(&mut random)
         .map_err(|_| "No secure randomness")?;
     let attempt: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let directory = std::env::temp_dir().join(format!("luma-update-{attempt}"));
+    let shared = Path::new("/media/developer/temp");
+    let parent = if shared.is_dir() || fs::create_dir_all(shared).is_ok() {
+        shared.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    let directory = parent.join(format!("luma-update-{attempt}"));
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&directory)
