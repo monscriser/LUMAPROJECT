@@ -1,6 +1,6 @@
 [package]
 name = "monsluma"
-version = "0.4.9"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -16,6 +16,7 @@ resolver = "3"
 [features]
 default = []
 webos = ["dep:libc", "luma-tv-helper/webos"]
+no-updater = []
 
 [dependencies]
 luma-tv-helper = { path = "tv-helper" }

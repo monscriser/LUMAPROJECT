@@ -1,6 +1,6 @@
 [package]
 name = "lgiptv"
-version = "1.2.3"
+version = "1.2.5"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -16,6 +16,7 @@ path = "src/main.rs"
 [features]
 default = []
 webos = []
+no-updater = []
 
 [dependencies]
 sdl2 = { version = "0.38", features = ["use-pkgconfig"] }

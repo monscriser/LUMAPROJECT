@@ -1,6 +1,6 @@
 # MONSLUMA + LGIPTV
 
-<!-- MonsLuma 0.4.9 · LGIPTV 1.2.3 -->
+<!-- MonsLuma 0.5.0 · LGIPTV 1.2.5 -->
 
 [English](README.md) · [Português (Brasil)](README.pt-BR.md) · **Español**
 
@@ -8,11 +8,11 @@
 
 **MonsLuma** reemplaza la pantalla de inicio de los TV LG con root por ocho temas, recomendaciones y tu última serie a un toque. **LGIPTV** es el reproductor que lo acompaña, ahora reescrito como app nativa en Rust. Funcionan juntos o por separado.
 
-> **MonsLuma 0.4.9** lleva las entradas HDMI a la pantalla de inicio de Horizonte: el botón toma el nombre del dispositivo encendido y lo abre directamente. **LGIPTV 1.2.3** recuerda dónde te quedaste en hasta 20 episodios de cada una de tus últimas cuatro series, completa miniaturas y sinopsis con TMDB y estrena pantalla de búsqueda.
+> **MonsLuma 0.5.0** permite instalar y actualizar LGIPTV directamente desde **Ajustes → Sistema**, usando el repositorio oficial. **LGIPTV 1.2.5** añade actualizaciones desde GitHub, emparejamiento fácil de **MonsServer** mediante el código QR del móvil y corrige el regreso desde TV en vivo con el botón amarillo.
 >
 > No incluye canales, listas ni cuentas: necesitas tu propio servicio de IPTV.
 
-[Descargar MonsLuma 0.4.9](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.9/com.monsluma_0.4.9_arm.ipk) · [Descargar LGIPTV 1.2.3](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.9/com.sharktie.iptv_1.2.3_arm.ipk) · [Notas de la versión](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Informar de un problema](https://github.com/monscriser/LUMAPROJECT/issues)
+[Descargar MonsLuma 0.5.0](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.monsluma_0.5.0_arm.ipk) · [Descargar LGIPTV 1.2.5](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.sharktie.iptv_1.2.5_arm.ipk) · [Guía de MonsServer](docs/MONS-SERVER.md) · [Notas de la versión](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Informar de un problema](https://github.com/monscriser/LUMAPROJECT/issues)
 
 <p align="center">
   <img src="docs/temas/horizonte.jpg" width="49%" alt="Tema Horizonte de MonsLuma con la última serie y el botón Continuar">

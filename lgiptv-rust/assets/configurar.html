@@ -8,17 +8,18 @@ input:focus,select:focus,button:focus-visible{outline:3px solid #fff;outline-off
 button{height:54px;border:0;border-radius:12px;color:#fff;font:600 17px Inter,system-ui,sans-serif}#ok{width:100%;margin-top:28px;background:#ea2353}#ok:disabled{opacity:.6}
 #msg{margin-top:18px;min-height:26px;font-weight:600}.erro{color:#ff86a6}.certo{color:#7fe0a8}[hidden]{display:none}
 </style><main><h1>LG<b>IPTV</b></h1><p>{{ATUAL}}</p>
-<div class="tabs"><button type="button" data-t="xtream" aria-pressed="true">Xtream</button><button type="button" data-t="m3u" aria-pressed="false">Lista M3U</button><button type="button" data-t="nenhum" aria-pressed="false">Só o formato</button></div>
+<div class="tabs"><button type="button" data-t="xtream" aria-pressed="true">Xtream</button><button type="button" data-t="m3u" aria-pressed="false">M3U</button><button type="button" data-t="monsserver" aria-pressed="false">MonsServer</button><button type="button" data-t="nenhum" aria-pressed="false">Formato</button></div>
 <form id="f" autocomplete="off">
 <div data-g="xtream m3u"><label for="nome">Nome da lista</label><input id="nome" name="nome" maxlength="40" placeholder="Minha lista IPTV"></div>
 <div data-g="xtream"><label for="servidor">Servidor</label><input id="servidor" name="servidor" inputmode="url" autocapitalize="none" placeholder="http://servidor:porta"><label for="usuario">Usuário</label><input id="usuario" name="usuario" autocapitalize="none"><label for="senha">Senha</label><input id="senha" name="senha" type="password"></div>
 <div data-g="m3u" hidden><label for="url">Endereço da lista M3U</label><input id="url" name="url" inputmode="url" autocapitalize="none" placeholder="http://"></div>
 <div data-g="xtream m3u"><label for="epg">Guia XMLTV (opcional)</label><input id="epg" name="epg" inputmode="url" autocapitalize="none" placeholder="Deixe vazio para usar o da lista"></div>
-<label for="formato">Formato da mídia dos canais</label><select id="formato" name="formato">{{FORMATOS}}</select>
+<div data-g="monsserver" hidden><label for="ms_url">Endereço do MonsServer</label><input id="ms_url" name="ms_url" inputmode="url" autocapitalize="none" placeholder="https://monsserver.seu-subdominio.workers.dev"><label for="ms_codigo">Código de pareamento (6 dígitos)</label><input id="ms_codigo" name="ms_codigo" maxlength="10" autocapitalize="characters" placeholder="Deixe vazio para criar um novo grupo"><label for="ms_nome">Nome desta TV (opcional)</label><input id="ms_nome" name="ms_nome" maxlength="40" placeholder="LG webOS TV"></div>
+<div data-g="xtream m3u nenhum"><label for="formato">Formato da mídia dos canais</label><select id="formato" name="formato">{{FORMATOS}}</select></div>
 <button id="ok">Salvar na TV</button><div id="msg" role="status"></div></form></main>
 <script>
 var tipo='xtream',f=document.getElementById('f'),m=document.getElementById('msg'),ok=document.getElementById('ok');
 document.querySelectorAll('[data-t]').forEach(function(b){b.onclick=function(){tipo=b.dataset.t;document.querySelectorAll('[data-t]').forEach(function(x){x.setAttribute('aria-pressed',x===b)});document.querySelectorAll('[data-g]').forEach(function(g){g.hidden=g.dataset.g.split(' ').indexOf(tipo)<0});m.textContent=''}});
-f.onsubmit=function(e){e.preventDefault();var d={tipo:tipo};new FormData(f).forEach(function(v,k){d[k]=v});ok.disabled=true;m.className='';m.textContent='Testando a lista…';
+f.onsubmit=function(e){e.preventDefault();var d={tipo:tipo};new FormData(f).forEach(function(v,k){d[k]=v});ok.disabled=true;m.className='';m.textContent=tipo==='monsserver'?'Conectando ao MonsServer…':'Testando a lista…';
 fetch(location.pathname+'/salvar',{method:'POST',body:JSON.stringify(d)}).then(function(r){return r.json()}).then(function(r){m.className=r.ok?'certo':'erro';m.textContent=r.msg;if(r.ok)document.getElementById('senha').value=''}).catch(function(){m.className='erro';m.textContent='A TV não respondeu. Deixe a tela de Ajustes aberta e tente de novo.'}).then(function(){ok.disabled=false})};
 </script></html>

@@ -121,6 +121,56 @@ pub fn save(st: &Store, net: &Net, v: &Value) -> Result<String, String> {
     let f = v.s("formato");
     let f = FORMATS.iter().find(|x| x.0 == f).map(|x| x.0);
     let t = |k: &str| v.s(k).trim().to_string();
+    if v.s("tipo") == "monsserver" {
+        let raw_url = t("ms_url");
+        if raw_url.is_empty() {
+            return Err("Informe o endereço do MonsServer.".into());
+        }
+        let base = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+            raw_url.trim_end_matches('/').to_string()
+        } else {
+            format!("https://{}", raw_url.trim_end_matches('/'))
+        };
+        let code = t("ms_codigo").to_ascii_uppercase();
+        let dev = Some(t("ms_nome")).filter(|n| !n.is_empty()).unwrap_or("LG webOS TV".into());
+        let ver = env!("CARGO_PKG_VERSION");
+        let (endpoint, body) = if code.is_empty() {
+            (
+                format!("{base}/v1/auth/bootstrap"),
+                json!({"device_name": dev, "platform": "webos-lgiptv", "app_version": ver, "create_pairing_code": true}),
+            )
+        } else {
+            (
+                format!("{base}/v1/auth/pair/claim"),
+                json!({"code": code, "device_name": dev, "platform": "webos-lgiptv", "app_version": ver}),
+            )
+        };
+        let (status, ans) = net.call("POST", &endpoint, &[], Some(&body), 20).map_err(|e| format!("Falha ao conectar no MonsServer: {e}"))?;
+        let token = ans.s("device_token");
+        if status >= 400 || token.is_empty() {
+            let err = ans.s("error");
+            return Err(if !err.is_empty() { err } else { format!("O MonsServer recusou o pareamento (HTTP {status}).") });
+        }
+        crate::sync::configure(
+            st,
+            &json!({
+                "server_url": base,
+                "device_token": token,
+                "device_id": ans.s("device_id"),
+                "device_name": dev,
+                "household_id": ans.s("household_id"),
+            }),
+        );
+        if !st.flush() {
+            return Err("A TV não conseguiu gravar a configuração do MonsServer.".into());
+        }
+        let pair = ans.s("pairing_code");
+        return Ok(if !pair.is_empty() {
+            format!("MonsServer conectado! Código para outros aparelhos: {pair}")
+        } else {
+            "MonsServer pareado com sucesso! Pode voltar para a TV.".into()
+        });
+    }
     let mut msg = "Formato da mídia salvo.";
     if v.s("tipo") != "nenhum" {
         let name = Some(t("nome")).filter(|n| !n.is_empty()).unwrap_or("Minha lista IPTV".into());
@@ -233,5 +283,19 @@ mod t {
     fn codigo_qr() {
         let (n, m) = qr("http://192.168.0.10:8765/abcdefghjk").unwrap();
         assert!(n >= 21 && m.len() == n * n && m[0] && m[6] && !m[7]);
+    }
+    #[test]
+    fn configura_monsserver_pelo_celular() {
+        let st = crate::store::temp();
+        let ms = crate::net::fake(|p, _| match p {
+            "/v1/auth/bootstrap" => (201, r#"{"household_id":"h1","device_id":"d1","device_token":"tok1","pairing_code":"K7M9P2"}"#.into()),
+            "/v1/auth/pair/claim" => (201, r#"{"household_id":"h1","device_id":"d2","device_token":"tok2"}"#.into()),
+            _ => (404, "{}".into()),
+        });
+        let net = Net::new();
+        let ok1 = save(&st, &net, &json!({"tipo":"monsserver","ms_url":ms,"ms_nome":"TV Quarto"})).unwrap();
+        assert!(ok1.contains("K7M9P2") && crate::sync::ready(&st));
+        let ok2 = save(&st, &net, &json!({"tipo":"monsserver","ms_url":ms,"ms_codigo":"k7m9p2","ms_nome":"TV Sala"})).unwrap();
+        assert!(ok2.contains("pareado") && crate::sync::ready(&st));
     }
 }

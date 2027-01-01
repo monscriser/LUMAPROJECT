@@ -3,7 +3,8 @@
 //! Posição: `pos` só recebe tempos confirmados pelo player. Durante um avanço (ou a retomada inicial)
 //! os tempos antigos que ainda chegam são ignorados, para nunca salvar um ponto errado.
 use super::*;
-use crate::catalog::{Chan, Item, Kind, Series, Sub};
+use crate::app::Origin;
+use crate::catalog::{Chan, Item, Live, Kind, Series, Sub};
 use crate::dl::SCREEN;
 use crate::epg::now_next;
 use crate::library::{self as lib, Meta};
@@ -446,7 +447,28 @@ impl App {
         }
     }
     pub fn play_random_fav(&mut self) {
-        let Some(l) = self.home.live.clone() else { return };
+        if let Some(l) = self.home.live.clone() {
+            return self.play_fav_of(&l);
+        }
+        // Só a aba Ao vivo guarda a lista de canais: nas outras ela é buscada agora.
+        let Some(c) = self.ctx.clone() else { return self.say("Configure sua lista em Ajustes.") };
+        self.say("Procurando um canal favorito…");
+        let (era, tab) = (self.era, self.home.tab);
+        self.jobs.run(
+            move || c.live(),
+            move |a, r| {
+                // A pessoa já foi para outro lugar.
+                if a.era != era || a.home.tab != tab || a.player.is_some() || !a.pages.is_empty() {
+                    return;
+                }
+                match r {
+                    Ok(l) => a.play_fav_of(&l),
+                    Err(e) => a.say(&format!("Não foi possível carregar os canais. {e}")),
+                }
+            },
+        )
+    }
+    fn play_fav_of(&mut self, l: &Live) {
         let v = lib::fav_channels(&self.st, &l.chans);
         if v.is_empty() {
             return self.say("Sem canais favoritos.");
@@ -456,7 +478,8 @@ impl App {
         if v.len() > 1 && Some(&l.chans[v[i]].id) == now.as_ref() {
             i = (i + 1) % v.len()
         }
-        self.play_live(v.iter().map(|x| l.chans[*x].clone()).collect(), i)
+        self.play_live(v.iter().map(|x| l.chans[*x].clone()).collect(), i);
+        self.from = Origin::Yellow
     }
     fn with_player(&mut self, id: u64, f: impl FnOnce(&mut Player, &crate::store::Store)) {
         if let Some(p) = self.player.as_mut().filter(|p| p.id == id) {
@@ -484,6 +507,7 @@ impl App {
     }
     pub fn close_player(&mut self) {
         let Some(p) = self.player.take() else { return };
+        let from = std::mem::replace(&mut self.from, Origin::List);
         self.dirty = true;
         let Some((list, i)) = &p.live else {
             self.media.close(0);
@@ -496,7 +520,8 @@ impl App {
             return self.refresh();
         };
         let c = list[*i].clone();
-        if let Some(l) = self.home.live.clone()
+        if from == Origin::List
+            && let Some(l) = self.home.live.clone()
             && let Some(x) = self.home.chans.iter().position(|x| l.chans[*x].id == c.id)
         {
             self.home.chan = x
@@ -514,8 +539,14 @@ impl App {
             })
         } else {
             self.media.close(0);
-            let m = self.home.mode.clone();
-            self.set_live(&m, true)
+            // Só a tela Ao vivo tem lista de canais. Nas outras, mexer no foco o levaria a uma linha
+            // que não existe, e as setas e o OK deixariam de responder.
+            if self.home.tab == 1 {
+                let m = self.home.mode.clone();
+                self.set_live(&m, true)
+            } else {
+                self.refresh()
+            }
         }
     }
     /// Sai do player guardando a posição.
@@ -523,6 +554,14 @@ impl App {
         if self.player.is_some() {
             self.save(true, false);
             self.close_player()
+        }
+    }
+    /// Voltar pedido pela pessoa: um canal aberto pelo MonsLuma devolve a tela a ele.
+    fn back_out(&mut self) {
+        let luma = self.from == Origin::Luma;
+        self.leave_player();
+        if luma {
+            self.exit()
         }
     }
     pub fn player_suspend(&mut self) {
@@ -1047,7 +1086,7 @@ impl App {
                 p.osd = 0.0;
                 return;
             }
-            Key::Back | Key::Stop => return self.leave_player(),
+            Key::Back | Key::Stop => return self.back_out(),
             Key::Toggle => return self.toggle_play(),
             Key::Play => {
                 if p.state != State::Playing {
@@ -1132,7 +1171,7 @@ impl App {
             p.cur = 0;
         };
         match f {
-            F::Back => return self.leave_player(),
+            F::Back => return self.back_out(),
             F::Bar => {}
             F::Rw => return self.jump(-10.0),
             F::Ff => return self.jump(30.0),
@@ -1201,7 +1240,7 @@ impl App {
                 p.num.1 = t + 2.0
             }
             Key::Red => self.press(F::Fav),
-            Key::Back => self.leave_player(),
+            Key::Back => self.back_out(),
             _ => return false,
         }
         true
@@ -1284,7 +1323,7 @@ impl App {
             Key::Down => p.cur = (p.cur + 1).min(rows.len().max(1) - 1),
             Key::Back if p.menu == Some(Menu::Online) => (p.menu, p.cur) = (Some(Menu::Subs), 0),
             Key::Back => p.menu = None,
-            Key::Stop => self.leave_player(),
+            Key::Stop => self.back_out(),
             Key::Toggle | Key::Play | Key::Pause => self.toggle_play(),
             Key::Left => self.menu_do(act, -1),
             Key::Right => self.menu_do(act, 1),

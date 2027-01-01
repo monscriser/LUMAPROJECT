@@ -740,6 +740,48 @@ pub fn start_update(
     Ok(())
 }
 
+/// Installs a companion app IPK (such as LGIPTV) without closing Luma.
+pub fn install_package(id: &str, ipk: &std::path::Path) -> Result<(), String> {
+    if !valid_app_id(id) {
+        return Err("Invalid package identifier".into());
+    }
+    let ipk_str = ipk.to_string_lossy();
+    let script = format!(
+        "OUT=$(mktemp /tmp/luma-inst.XXXXXX); \
+         luna-send -i -w 180000 luna://com.webos.appInstallService/dev/install '{{\"id\":\"{id}\",\"ipkUrl\":\"{ipk_str}\",\"subscribe\":true}}' >\"$OUT\" 2>&1 </dev/null & \
+         PID=$!; i=0; \
+         while [ $i -lt 180 ]; do \
+           grep -q '\"state\": *\"installed\"' \"$OUT\" && break; \
+           grep -q -E '\"returnValue\": *false|\"state\": *\"[^\"]*(fail|error|cancel)' \"$OUT\" && break; \
+           kill -0 \"$PID\" 2>/dev/null || break; \
+           i=$((i + 1)); sleep 1; \
+         done; \
+         kill \"$PID\" 2>/dev/null || true; wait \"$PID\" 2>/dev/null || true; \
+         OK=0; grep -q '\"state\": *\"installed\"' \"$OUT\" && OK=1; \
+         head -c 600 \"$OUT\"; rm -f \"$OUT\"; [ $OK = 1 ]"
+    );
+    let envelope = call(
+        "luna://org.webosbrew.hbchannel.service/exec",
+        json!({"command": script}),
+    )?;
+    for key in ["returnCode", "exitCode"] {
+        if let Some(code) = envelope.get(key)
+            && code != 0
+            && code != "0"
+        {
+            let stderr = envelope
+                .get("stderrString")
+                .or_else(|| envelope.get("stdoutString"))
+                .and_then(Value::as_str);
+            return Err(format!(
+                "Package installation failed ({key}={code}): {}",
+                output_excerpt(stderr.unwrap_or(""))
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Read only the root-owned result; the caller matches its unguessable attempt ID.
 pub fn update_result_for(
     attempt: Option<&str>,

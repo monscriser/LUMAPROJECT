@@ -618,3 +618,89 @@ fn canal_que_cai_ou_vem_vazio() {
     t.wait(1.0);
     assert_eq!(opens(&t), n + 1);
 }
+/// O foco está numa linha que existe e as setas ainda o movem.
+fn anda(t: &mut T) {
+    let at = |t: &T| (t.a.home.tab, t.a.home.y, t.a.home.x, t.a.home.chan);
+    let was = at(t);
+    t.k(&[Up]);
+    let up = at(t);
+    t.k(&[Down]);
+    assert!(was != up || at(t) != was, "as setas não movem o foco: {was:?}");
+}
+#[test]
+fn voltar_do_canal_vai_para_onde_o_amarelo_foi_apertado() {
+    // Aqui dentro: a mesma aba, a mesma linha e o mesmo item.
+    let mut t = start();
+    t.a.st.set("iptv_favorites", json!([]));
+    t.step(0.1);
+    t.a.open_tab(1);
+    t.until("canais", |a| !a.home.chans.is_empty());
+    for n in 0..3 {
+        t.k(&[Red, Down]);
+        assert_eq!(lib::fav_channels(&t.a.st, &t.a.home.live.clone().unwrap().chans).len(), n + 1);
+    }
+    t.k(&[Down, Down]);
+    let here = |t: &T| (t.a.home.tab, t.a.home.y, t.a.home.x, t.a.home.chan, t.a.home.mode.clone());
+    for tab in [1, 2, 0] {
+        if tab != 1 {
+            t.a.open_tab(tab);
+            t.wait(0.3);
+            std::thread::sleep(Duration::from_millis(100));
+            t.wait(0.3);
+            t.k(&[Down]);
+        }
+        let was = here(&t);
+        t.k(&[Yellow]);
+        t.until("canal favorito", |a| a.player.is_some());
+        t.wait(8.0);
+        t.k(&[Back]);
+        assert!(t.a.player.is_none() && !t.a.quit);
+        assert_eq!(here(&t), was);
+    }
+    // Pedido pelo MonsLuma: sai daqui, e o MonsLuma volta a aparecer. Trocar de canal não muda isso.
+    let mut t = start();
+    t.step(0.1);
+    t.a.link(r#"{"action":"play_live","channel_id":"7"}"#);
+    t.wait(8.0);
+    assert!(t.a.player.is_some() && !t.a.quit);
+    // Outro pedido no meio troca o canal e não fecha o aplicativo.
+    t.a.link(r#"{"action":"play_live","channel_id":"8"}"#);
+    t.wait(8.0);
+    assert!(t.a.player.is_some() && !t.a.quit);
+    t.k(&[Back]);
+    assert!(t.a.player.is_none() && t.a.quit);
+    // Um canal escolhido na lista volta para a lista, no canal que ficou na tela.
+    let mut t = start();
+    t.step(0.1);
+    t.a.open_tab(1);
+    t.until("canais", |a| !a.home.chans.is_empty());
+    t.k(&[Ok, Down, Down]);
+    t.wait(8.0);
+    t.k(&[Back]);
+    assert!(!t.a.quit);
+    assert_eq!(t.a.home.chan, 2);
+}
+#[test]
+fn voltar_do_canal_nao_deixa_a_tela_presa() {
+    // Os canais ainda não foram carregados: é o que acontece ao abrir pelo MonsLuma.
+    for tab in [0, 2, 3, 4] {
+        let mut t = start();
+        t.step(0.1);
+        if tab > 0 {
+            t.a.open_tab(tab);
+        }
+        t.wait(0.3);
+        assert!(t.a.home.live.is_none());
+        t.a.play_channel("7", "Canal 7", "http://x/7.ts");
+        t.wait(8.0);
+        t.a.leave_player();
+        t.wait(0.3);
+        assert!(t.a.player.is_none());
+        assert_ne!(t.a.home.y, 9, "aba {tab}: linha que só existe no Ao vivo");
+        if tab == 0 {
+            anda(&mut t);
+            t.k(&[Down, Up]);
+            assert_eq!(t.a.home.y, 1);
+        }
+    }
+}

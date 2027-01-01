@@ -19,6 +19,7 @@ pub mod skip;
 pub mod store;
 pub mod subs;
 pub mod sync;
+pub mod update;
 pub mod util;
 #[cfg(feature = "webos")]
 pub mod webos;

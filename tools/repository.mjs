@@ -25,30 +25,82 @@ const iconUri = `${releaseUrl}/${manifest.largeIcon}`;
 const descriptionFilename = 'description.html';
 const shortDescription = manifest.appDescription?.trim();
 if (!shortDescription) throw new Error('appinfo.json must provide a non-empty appDescription.');
-const feed = {
-  paging: { page: 1, count: 1, maxPage: 1, itemsTotal: 1 },
-  packages: [
-    {
+const packages = [
+  {
+    id: manifest.id,
+    title: manifest.title,
+    shortDescription,
+    fullDescriptionUrl: `${releaseUrl}/${descriptionFilename}`,
+    iconUri,
+    manifest: {
       id: manifest.id,
+      version: manifest.version,
+      type: manifest.type,
       title: manifest.title,
-      shortDescription,
-      fullDescriptionUrl: `${releaseUrl}/${descriptionFilename}`,
+      appDescription: manifest.appDescription,
       iconUri,
-      manifest: {
-        id: manifest.id,
-        version: manifest.version,
-        type: manifest.type,
-        title: manifest.title,
-        appDescription: manifest.appDescription,
-        iconUri,
-        sourceUrl,
-        rootRequired: true,
-        ipkUrl: `${releaseUrl}/${filename}`,
-        ipkHash: { sha256: createHash('sha256').update(bytes).digest('hex') },
-        ipkSize: bytes.length,
-      },
+      sourceUrl,
+      rootRequired: true,
+      ipkUrl: `${releaseUrl}/${filename}`,
+      ipkHash: { sha256: createHash('sha256').update(bytes).digest('hex') },
+      ipkSize: bytes.length,
     },
-  ],
+  },
+];
+
+// Include LGIPTV native package in the same feed when packaged alongside MonsLuma.
+const lgiptvCargo = await fs.readFile(path.join(root, 'lgiptv-rust/Cargo.toml'), 'utf8').catch(() => '');
+const lgiptvVer = lgiptvCargo.match(/^version\s*=\s*"(\d+\.\d+\.\d+)"/m)?.[1];
+if (lgiptvVer) {
+  const lgiptvId = 'com.sharktie.iptv';
+  const lgiptvFile = `${lgiptvId}_${lgiptvVer}_arm.ipk`;
+  const candidates = [
+    path.join(output, lgiptvFile),
+    path.join(root, 'lgiptv-rust/dist', lgiptvFile),
+  ];
+  let lgiptvBytes = null;
+  for (const c of candidates) {
+    try {
+      lgiptvBytes = await fs.readFile(c);
+      if (c !== path.join(output, lgiptvFile)) await fs.copyFile(c, path.join(output, lgiptvFile));
+      break;
+    } catch {}
+  }
+  if (lgiptvBytes) {
+    const lgiptvIcon = 'lgiptv-icon-large.png';
+    await fs.copyFile(path.join(root, 'lgiptv-rust/assets/icon_large.png'), path.join(output, lgiptvIcon));
+    const lgiptvIconUri = `${releaseUrl}/${lgiptvIcon}`;
+    const lgiptvDesc = 'Native Rust IPTV player for LG webOS TVs with Live TV, Movies, Series, Guide, Replay and Multiview.';
+    packages.push({
+      id: lgiptvId,
+      title: 'LGIPTV',
+      shortDescription: lgiptvDesc,
+      fullDescriptionUrl: `${releaseUrl}/${descriptionFilename}`,
+      iconUri: lgiptvIconUri,
+      manifest: {
+        id: lgiptvId,
+        version: lgiptvVer,
+        type: 'native',
+        title: 'LGIPTV',
+        appDescription: lgiptvDesc,
+        iconUri: lgiptvIconUri,
+        sourceUrl,
+        rootRequired: false,
+        ipkUrl: `${releaseUrl}/${lgiptvFile}`,
+        ipkHash: { sha256: createHash('sha256').update(lgiptvBytes).digest('hex') },
+        ipkSize: lgiptvBytes.length,
+      },
+    });
+    await fs.writeFile(
+      path.join(output, `${lgiptvId}.manifest.json`),
+      JSON.stringify(packages[packages.length - 1].manifest, null, 2) + '\n',
+    );
+  }
+}
+
+const feed = {
+  paging: { page: 1, count: packages.length, maxPage: 1, itemsTotal: packages.length },
+  packages,
 };
 await fs.copyFile(
   path.join(root, '.build/package', manifest.largeIcon),

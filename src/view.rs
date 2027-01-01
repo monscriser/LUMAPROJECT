@@ -2998,6 +2998,13 @@ fn library_grid(out: &mut Scene, state: &State, assets: &Assets) {
 fn update_value(state: &State) -> String {
     use crate::update::{InstallStatus, Status};
     let language = state.preferences.language;
+    if !crate::update::AUTO_UPDATE_ENABLED {
+        return if language == Language::Pt {
+            "Atualização automática desativada".into()
+        } else {
+            "Automatic updates disabled".into()
+        };
+    }
     match &state.update {
         InstallStatus::Idle => {
             if let Some(version) = &state.available_update {
@@ -4899,6 +4906,36 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                     false,
                 ));
             }
+            let has_lgiptv = state
+                .inventory
+                .apps
+                .iter()
+                .any(|app| app.id == crate::update::LGIPTV_ID);
+            let lgiptv_val: String = match &state.lgiptv_install {
+                crate::update::InstallStatus::Downloading(p) => format!("Baixando {p}%"),
+                crate::update::InstallStatus::Installing(v) => format!("Instalando {v}…"),
+                crate::update::InstallStatus::Failed(_) => "Falha (tentar de novo)".into(),
+                crate::update::InstallStatus::Idle => {
+                    if has_lgiptv {
+                        if crate::update::AUTO_UPDATE_ENABLED {
+                            "Repositório oficial".into()
+                        } else {
+                            "Instalado".into()
+                        }
+                    } else {
+                        "Repositório oficial".into()
+                    }
+                }
+            };
+            let lgiptv_title = if has_lgiptv {
+                if crate::update::AUTO_UPDATE_ENABLED {
+                    "Atualizar LGIPTV"
+                } else {
+                    "LGIPTV"
+                }
+            } else {
+                "Instalar LGIPTV"
+            };
             system_rows.extend([
                 (
                     21,
@@ -4915,6 +4952,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
                     }),
                     true,
                 ),
+                (25, lgiptv_title, "arrow", Some(lgiptv_val.as_str()), false),
                 (
                     23,
                     "Sincronização · MonsServer",

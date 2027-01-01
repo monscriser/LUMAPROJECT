@@ -129,6 +129,8 @@ pub struct App {
     pub dirty: bool,
     pub quit: bool,
     last_link: (String, i64),
+    /// De onde veio o canal que está tocando: decide para onde Voltar leva.
+    pub from: Origin,
     next_sync: f64,
     minute: i64,
     pub hidden: bool,
@@ -136,6 +138,15 @@ pub struct App {
     pub version: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Origin {
+    /// Escolhido na lista de canais: o foco acompanha o canal.
+    List,
+    /// Botão amarelo aqui dentro: volta para o mesmo lugar, com o mesmo item.
+    Yellow,
+    /// Pedido pelo MonsLuma: volta para ele.
+    Luma,
+}
 /// O pedido de abertura é só para ficar pronto, sem aparecer. Vem direto ou dentro de "parameters".
 pub fn waits(raw: &str) -> bool {
     serde_json::from_str::<Value>(raw).is_ok_and(|p| p["fundo"] == true || p["parameters"]["fundo"] == true)
@@ -168,6 +179,7 @@ impl App {
             dirty: true,
             quit: false,
             last_link: Default::default(),
+            from: Origin::List,
             next_sync: 0.5,
             minute: 0,
             hidden: false,
@@ -519,7 +531,8 @@ impl App {
                 if !id.is_empty() {
                     self.leave_player();
                     let name = Some(or(&["title", "name"])).filter(|n| !n.is_empty()).unwrap_or("Canal ao vivo".into());
-                    self.play_channel(&id, &name, &url)
+                    self.play_channel(&id, &name, &url);
+                    self.from = Origin::Luma
                 }
             }
             "play_movie" => {

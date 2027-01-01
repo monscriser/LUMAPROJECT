@@ -1,6 +1,6 @@
 # MONSLUMA + LGIPTV
 
-<!-- MonsLuma 0.4.9 · LGIPTV 1.2.3 -->
+<!-- MonsLuma 0.5.0 · LGIPTV 1.2.5 -->
 
 **English** · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)
 
@@ -8,11 +8,11 @@
 
 **MonsLuma** replaces the home screen of rooted LG TVs with eight themes, recommendations and your last series one press away. **LGIPTV** is the matching player, now rewritten as a native app in Rust. They work together or separately.
 
-> **MonsLuma 0.4.9** puts your HDMI inputs on the Horizonte home screen: the button takes the name of the device that is on and opens it directly. **LGIPTV 1.2.3** remembers where you stopped in up to 20 episodes of each of your last four series, fills in episode pictures and summaries from TMDB, and has a new search screen.
+> **MonsLuma 0.5.0** lets you install and update LGIPTV directly from **Settings → System**, using the official repository feed. **LGIPTV 1.2.5** adds in-app updates from GitHub, easy **MonsServer** pairing via the phone QR Code, and fixes returning from Live TV via the yellow button.
 >
 > No channels, playlists or accounts are included: you need your own IPTV service.
 
-[Download MonsLuma 0.4.9](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.9/com.monsluma_0.4.9_arm.ipk) · [Download LGIPTV 1.2.3](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.9/com.sharktie.iptv_1.2.3_arm.ipk) · [Release notes](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Report an issue](https://github.com/monscriser/LUMAPROJECT/issues)
+[Download MonsLuma 0.5.0](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.monsluma_0.5.0_arm.ipk) · [Download LGIPTV 1.2.5](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.sharktie.iptv_1.2.5_arm.ipk) · [MonsServer guide](docs/MONS-SERVER.md) · [Release notes](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Report an issue](https://github.com/monscriser/LUMAPROJECT/issues)
 
 <p align="center">
   <img src="docs/temas/horizonte.jpg" width="49%" alt="MonsLuma Horizonte theme with the last series and Continue button">
@@ -35,7 +35,7 @@
 | Player | Movies, series, live TV, guide, multiview, replay and Xtream or M3U sources |
 | Setup | QR Code: fill in your list on the phone, over the local network |
 | Skip intro | Community markers, plus it learns the range you set |
-| Sync | Optional, with your own MonsServer |
+| Sync | Optional, with your own [MonsServer](docs/MONS-SERVER.md) |
 | Tested on | webOS 5.6 and webOS 10.3 |
 | Content | Not included |
 

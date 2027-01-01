@@ -415,6 +415,7 @@ pub enum Effect {
         params: serde_json::Value,
     },
     UpdateDownload(String),
+    InstallLgiptv,
 }
 
 #[derive(Clone, Debug)]
@@ -780,6 +781,9 @@ pub struct State {
     pub tile_editor: Option<Result<crate::companion::Session, String>>,
     /// Luma update (Settings → System), driven by the update worker.
     pub update: crate::update::InstallStatus,
+    /// LGIPTV installation/update (Settings → System), driven by the update worker.
+    pub lgiptv_install: crate::update::InstallStatus,
+    pub lgiptv_installed_refresh: bool,
     pub panel_started: Option<Instant>,
     pub weather: weather::Weather,
     pub keyboard_field: TextField,
@@ -923,6 +927,8 @@ impl State {
             wallpaper_upload: None,
             tile_editor: None,
             update: crate::update::InstallStatus::default(),
+            lgiptv_install: crate::update::InstallStatus::default(),
+            lgiptv_installed_refresh: false,
             panel_started: None,
             weather: weather::Weather::default(),
             markets: crate::markets::Markets::default(),
@@ -2565,6 +2571,24 @@ impl State {
                     self.pressed = None;
                 }
             }
+            Response::LgiptvProgress(percent) => {
+                self.lgiptv_install = InstallStatus::Downloading(percent);
+            }
+            Response::LgiptvInstalling(version) => {
+                self.lgiptv_install = InstallStatus::Installing(version);
+            }
+            Response::LgiptvFinished(result) => match result {
+                Ok(version) => {
+                    self.lgiptv_install = InstallStatus::Idle;
+                    self.lgiptv_installed_refresh = true;
+                    self.notify(&format!("LGIPTV {version} instalado"));
+                }
+                Err(error) => {
+                    eprintln!("LGIPTV install: {error}");
+                    self.lgiptv_install = InstallStatus::Failed(error);
+                    self.notify("Falha ao instalar LGIPTV");
+                }
+            },
         }
         self.dirty = true;
     }
@@ -6719,6 +6743,10 @@ impl State {
                 }
             }
             Target::CheckUpdates => {
+                if !crate::update::AUTO_UPDATE_ENABLED {
+                    self.notify("Atualização automática desativada nesta compilação");
+                    return vec![];
+                }
                 if !self.update_busy() {
                     self.update = crate::update::InstallStatus::Idle;
                     self.update_status = crate::update::Status::Checking;
@@ -6877,6 +6905,27 @@ impl State {
                             self.monsserver.request_devices();
                         }
                         return vec![];
+                    }
+                    25 => {
+                        if matches!(
+                            self.lgiptv_install,
+                            crate::update::InstallStatus::Downloading(_)
+                                | crate::update::InstallStatus::Installing(_)
+                        ) {
+                            return vec![];
+                        }
+                        let has_lgiptv = self
+                            .inventory
+                            .apps
+                            .iter()
+                            .any(|app| app.id == crate::update::LGIPTV_ID);
+                        if has_lgiptv && !crate::update::AUTO_UPDATE_ENABLED {
+                            self.notify("Atualização automática desativada nesta compilação");
+                            return vec![];
+                        }
+                        self.lgiptv_install = crate::update::InstallStatus::Downloading(0);
+                        self.dirty = true;
+                        return vec![Effect::InstallLgiptv];
                     }
                     4 => {
                         self.subpage = Some(Subpage::Language);

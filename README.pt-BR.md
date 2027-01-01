@@ -1,6 +1,6 @@
 # MONSLUMA + LGIPTV
 
-<!-- MonsLuma 0.4.9 · LGIPTV 1.2.3 -->
+<!-- MonsLuma 0.5.0 · LGIPTV 1.2.5 -->
 
 [English](README.md) · **Português (Brasil)** · [Español](README.es.md)
 
@@ -8,11 +8,11 @@
 
 O **MonsLuma** troca a tela inicial de TVs LG com root por oito temas, recomendações e a sua última série a um toque. O **LGIPTV** é o player que acompanha, agora reescrito como app nativo em Rust. Os dois funcionam juntos ou separados.
 
-> **MonsLuma 0.4.9** coloca as entradas HDMI na tela inicial do Horizonte: o botão ganha o nome do aparelho ligado e abre direto nele. O **LGIPTV 1.2.3** lembra onde você parou em até 20 episódios de cada uma das suas últimas quatro séries, completa miniaturas e sinopses pelo TMDB e tem uma tela de busca nova.
+> **MonsLuma 0.5.0** permite instalar e atualizar o LGIPTV direto em **Configurações → Sistema**, usando o repositório oficial. O **LGIPTV 1.2.5** traz atualizações pelo repositório, pareamento fácil do **MonsServer** pelo QR Code do celular e corrige a volta do ao vivo pelo botão amarelo.
 >
 > Não inclui canais, listas ou contas: você precisa do seu próprio serviço de IPTV.
 
-[Baixar MonsLuma 0.4.9](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.9/com.monsluma_0.4.9_arm.ipk) · [Baixar LGIPTV 1.2.3](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.4.9/com.sharktie.iptv_1.2.3_arm.ipk) · [Notas da versão](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Relatar um problema](https://github.com/monscriser/LUMAPROJECT/issues)
+[Baixar MonsLuma 0.5.0](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.monsluma_0.5.0_arm.ipk) · [Baixar LGIPTV 1.2.5](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.0/com.sharktie.iptv_1.2.5_arm.ipk) · [Guia do MonsServer](docs/MONS-SERVER.md) · [Notas da versão](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Relatar um problema](https://github.com/monscriser/LUMAPROJECT/issues)
 
 <p align="center">
   <img src="docs/temas/horizonte.jpg" width="49%" alt="Tema Horizonte do MonsLuma com a última série e o botão Continuar">

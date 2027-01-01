@@ -62,6 +62,9 @@ pub struct Home {
     find: u64,
     pub login: Option<String>,
     qr: Option<(String, usize, Vec<bool>)>,
+    pub update: Option<crate::update::Release>,
+    pub update_msg: Option<String>,
+    pub update_busy: bool,
 }
 
 /// Programação por canal, pedida só quando o foco para nele.
@@ -229,7 +232,7 @@ impl App {
                 1..=7 => 2 * (y <= h.chans.len()) as usize,
                 _ => 0,
             },
-            6 => (y <= 3) as usize,
+            6 => (y <= 3 + crate::update::AUTO_UPDATE_ENABLED as usize) as usize,
             t => {
                 let f = self.first();
                 if t == 5 && y < f {
@@ -626,7 +629,60 @@ impl App {
         });
         self.home.qr = r.as_ref().ok().and_then(|s| setup::qr(&s.url).map(|(n, m)| (s.url.clone(), n, m)));
         self.setup = Some(r);
-        self.check_login()
+        self.check_login();
+        if crate::update::AUTO_UPDATE_ENABLED && self.ext.is_none() && self.home.update.is_none() && !self.home.update_busy {
+            self.check_update();
+        }
+    }
+    fn check_update(&mut self) {
+        if !crate::update::AUTO_UPDATE_ENABLED || self.home.update_busy {
+            return;
+        }
+        self.home.update_busy = true;
+        self.home.update_msg = Some("Verificando…".into());
+        let net = self.net.clone();
+        let ver = self.version;
+        self.jobs.run(
+            move || crate::update::check(&net, crate::update::FEED, ver),
+            move |a, res| {
+                a.home.update_busy = false;
+                match res {
+                    Ok(Some(rel)) => {
+                        a.home.update_msg = None;
+                        a.home.update = Some(rel);
+                    }
+                    Ok(None) => {
+                        a.home.update = None;
+                        a.home.update_msg = Some("Atualizado".into());
+                    }
+                    Err(e) => a.home.update_msg = Some(e),
+                }
+            },
+        );
+    }
+    fn install_update(&mut self, rel: crate::update::Release) {
+        if !crate::update::AUTO_UPDATE_ENABLED || self.home.update_busy {
+            return;
+        }
+        self.home.update_busy = true;
+        self.home.update_msg = Some(format!("Baixando {}…", rel.version));
+        let net = self.net.clone();
+        self.jobs.run(
+            move || crate::update::install(&net, &rel),
+            move |a, res| {
+                a.home.update_busy = false;
+                match res {
+                    Ok(msg) => {
+                        a.home.update_msg = Some(msg.clone());
+                        a.say(&msg);
+                    }
+                    Err(e) => {
+                        a.home.update_msg = Some(e.clone());
+                        a.say(&e);
+                    }
+                }
+            },
+        );
     }
     /// Situação da lista atual, em uma linha.
     fn check_login(&mut self) {
@@ -838,7 +894,15 @@ impl App {
             6 => match y {
                 1 => crate::skip::set_pref(&self.st, "autoNext", !crate::skip::pref(&self.st, "autoNext")),
                 2 => self.st.set("session_pt", json!(!self.st.get("session_pt").is_some_and(|v| *v == json!(true)))),
-                _ => self.next_format(1),
+                3 => self.next_format(1),
+                4 if crate::update::AUTO_UPDATE_ENABLED => {
+                    if let Some(rel) = self.home.update.clone() {
+                        self.install_update(rel);
+                    } else {
+                        self.check_update();
+                    }
+                }
+                _ => {}
             },
             2 | 3 if y == 1 => match x {
                 0 => self.shift_cat(false),
@@ -1362,26 +1426,39 @@ impl App {
     }
     fn draw_settings(&mut self, d: &mut Dl) {
         let on = |b: bool| if b { "Ativado" } else { "Desativado" }.to_string();
-        let l = [
+        let mut l = vec![
             ("Reproduzir o próximo episódio", on(crate::skip::pref(&self.st, "autoNext"))),
             ("Legendas em português", on(self.st.get("session_pt").is_some_and(|v| *v == json!(true)))),
             ("Formato da mídia", setup::FORMATS[setup::format(&self.st)].1.to_string()),
         ];
+        if crate::update::AUTO_UPDATE_ENABLED {
+            let upd = if self.home.update_busy {
+                self.home.update_msg.clone().unwrap_or("Aguarde…".into())
+            } else if let Some(rel) = &self.home.update {
+                format!("Instalar {}", rel.version)
+            } else {
+                self.home.update_msg.clone().unwrap_or("Verificar agora".into())
+            };
+            l.push(("Atualização do app", upd));
+        }
+        let step = if l.len() > 3 { 84.0 } else { 90.0 };
         for (i, (t, v)) in l.iter().enumerate() {
-            let a = r(80.0, 230.0 + 90.0 * i as f32, 760.0, 76.0);
+            let a = r(80.0, 224.0 + step * i as f32, 760.0, 72.0);
             let f = self.home.y == i + 1;
             let c = line(d, a, f, false);
-            d.text(t, a.x + 24.0, a.mid(), 22.0, W::M, c, A::L, 480.0);
+            d.text(t, a.x + 24.0, a.mid(), 22.0, W::M, c, A::L, 440.0);
             let vx = a.right() - 24.0 - if i == 2 { 34.0 } else { 0.0 };
-            d.text(v, vx, a.mid(), 22.0, W::R, if f { DARK } else { 0xacb4c6ff }, A::R, 260.0);
+            d.text(v, vx, a.mid(), 22.0, W::R, if f { DARK } else { 0xacb4c6ff }, A::R, 300.0);
             if i == 2 {
                 d.icon("right", a.right() - 34.0, a.mid(), 22.0, if f { DARK } else { 0xacb4c6ff })
             }
             d.hit(a, i + 1, 0)
         }
-        d.para("Deixe o formato em Automático. Troque para MPEG-TS ou HLS só se os canais ao vivo não abrirem.", 104.0, 530.0, 19.0, W::R, 0xacb4c6ff, 700.0, 2, 28.0);
-        // lista atual
-        d.text("Sua lista", 80.0, 632.0, 30.0, W::B, WHITE, A::L, 600.0);
+        let info_y = 224.0 + step * l.len() as f32 + 12.0;
+        d.para("Deixe o formato em Automático. Troque para MPEG-TS ou HLS só se os canais ao vivo não abrirem.", 104.0, info_y, 19.0, W::R, 0xacb4c6ff, 700.0, 2, 26.0);
+        // lista atual e MonsServer
+        let list_y = (info_y + 72.0).max(626.0);
+        d.text("Sua lista", 80.0, list_y, 28.0, W::B, WHITE, A::L, 600.0);
         let (name, st) = match &self.ctx {
             None => ("Nenhuma lista configurada".to_string(), "Use o QR Code ao lado para adicionar a sua.".to_string()),
             Some(c) => {
@@ -1389,8 +1466,9 @@ impl App {
                 (n, if c.cfg.m3u { "Lista M3U · canais ao vivo".into() } else { self.home.login.clone().unwrap_or("Verificando…".into()) })
             }
         };
-        d.text(&name, 80.0, 678.0, 24.0, W::M, WHITE, A::L, 740.0);
-        d.para(&st, 80.0, 714.0, 20.0, W::R, DIM, 740.0, 2, 28.0);
+        d.text(&name, 80.0, list_y + 42.0, 23.0, W::M, WHITE, A::L, 740.0);
+        d.para(&st, 80.0, list_y + 74.0, 19.0, W::R, DIM, 740.0, 2, 26.0);
+        d.text(&format!("MonsServer: {}", crate::sync::status(&self.st)), 80.0, 796.0, 19.0, W::R, 0xacb4c6ff, A::L, 740.0);
         d.text(&format!("Versão {}", self.version), 80.0, 836.0, 18.0, W::R, 0x7f899bff, A::L, 400.0);
         // celular
         let b = r(900.0, 135.0, 620.0, 700.0);

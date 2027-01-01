@@ -49,7 +49,7 @@ pub mod discovery {
     }
 
     pub fn public_checks_enabled(scripted: bool, simulated: bool) -> bool {
-        !scripted && !simulated
+        super::AUTO_UPDATE_ENABLED && !scripted && !simulated
     }
 
     pub struct Service {
@@ -189,7 +189,7 @@ pub mod discovery {
         use super::*;
         #[test]
         fn interactive_checks_are_live_but_scripts_and_simulations_stay_offline() {
-            assert!(public_checks_enabled(false, false));
+            assert_eq!(public_checks_enabled(false, false), super::super::AUTO_UPDATE_ENABLED);
             assert!(!public_checks_enabled(true, false));
             assert!(!public_checks_enabled(false, true));
             assert!(!public_checks_enabled(true, true));
@@ -304,6 +304,8 @@ use std::{
     time::Instant,
 };
 
+pub const AUTO_UPDATE_ENABLED: bool = !cfg!(feature = "no-updater");
+pub const LGIPTV_ID: &str = "com.sharktie.iptv";
 pub const FEED: &str =
     "https://github.com/monscriser/LUMAPROJECT/releases/latest/download/repo.json";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -405,17 +407,22 @@ pub fn newer(current: &str, candidate: &str) -> bool {
 
 /// The Luma package of a Homebrew Channel feed, checked before anything is downloaded.
 pub fn parse_feed(feed: &Value) -> Result<Release, String> {
+    parse_package(feed, "com.monsluma")
+}
+
+/// Any package in this repository's Homebrew Channel feed, checked before anything is downloaded.
+pub fn parse_package(feed: &Value, id: &str) -> Result<Release, String> {
     let mut packages = feed["packages"]
         .as_array()
         .ok_or("The release feed has no packages")?
         .iter()
-        .filter(|package| package["id"] == "com.monsluma");
+        .filter(|package| package["id"] == id);
     let manifest = packages
         .next()
         .map(|package| &package["manifest"])
-        .ok_or("The release feed has no Luma package")?;
-    if packages.next().is_some() || manifest["id"] != "com.monsluma" {
-        return Err("Ambiguous Luma release metadata".into());
+        .ok_or("The release feed has no matching package")?;
+    if packages.next().is_some() || manifest["id"] != id {
+        return Err("Ambiguous release metadata".into());
     }
     let text = |key: &str| manifest[key].as_str().unwrap_or_default().to_owned();
     let release = Release {
@@ -446,6 +453,7 @@ pub fn parse_feed(feed: &Value) -> Result<Release, String> {
 pub enum Request {
     Recover,
     Download(String),
+    InstallLgiptv,
 }
 
 pub enum Response {
@@ -453,6 +461,9 @@ pub enum Response {
     Finished(Result<(), String>),
     /// Downloaded, verified and handed to the installer: the version being installed.
     Installing(String),
+    LgiptvProgress(u8),
+    LgiptvInstalling(String),
+    LgiptvFinished(Result<String, String>),
 }
 
 fn agent() -> ureq::Agent {
@@ -468,7 +479,7 @@ fn agent() -> ureq::Agent {
         .new_agent()
 }
 
-fn check(agent: &ureq::Agent) -> Result<Option<Release>, String> {
+fn fetch_feed(agent: &ureq::Agent) -> Result<Value, String> {
     let mut response = agent
         .get(FEED)
         .header("User-Agent", "LumaNative")
@@ -484,16 +495,19 @@ fn check(agent: &ureq::Agent) -> Result<Option<Release>, String> {
     if bytes.len() as u64 > FEED_LIMIT {
         return Err("The release feed is too large".into());
     }
-    let feed: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "The release feed could not be read")?;
+    serde_json::from_slice(&bytes).map_err(|_| "The release feed could not be read".into())
+}
+
+fn check(agent: &ureq::Agent) -> Result<Option<Release>, String> {
+    let feed = fetch_feed(agent)?;
     let release = parse_feed(&feed)?;
     Ok(newer(CURRENT, &release.version).then_some(release))
 }
 
-fn download(
+fn download_with<F: Fn(u8)>(
     agent: &ureq::Agent,
     release: &Release,
-    progress: &Sender<Response>,
+    on_progress: F,
     destination: &Path,
 ) -> Result<(), String> {
     let mut response = agent
@@ -523,7 +537,7 @@ fn download(
         let percent = (total * 100 / release.size).min(100) as u8;
         if percent >= reported + 5 {
             reported = percent;
-            let _ = progress.send(Response::Progress(percent));
+            on_progress(percent);
         }
     }
     file.sync_all().map_err(|e| e.to_string())?;
@@ -537,6 +551,17 @@ fn download(
         return Err("The download does not match the release checksum".into());
     }
     Ok(())
+}
+
+fn download(
+    agent: &ureq::Agent,
+    release: &Release,
+    progress: &Sender<Response>,
+    destination: &Path,
+) -> Result<(), String> {
+    download_with(agent, release, |p| {
+        let _ = progress.send(Response::Progress(p));
+    }, destination)
 }
 
 pub struct Worker {
@@ -617,8 +642,36 @@ impl Worker {
                             })();
                             Response::Finished(result)
                         }
+                        Request::InstallLgiptv if enabled => {
+                            let result = (|| {
+                                let feed = fetch_feed(&agent)?;
+                                let release = parse_package(&feed, LGIPTV_ID)?;
+                                let (_attempt, directory) = download_directory()?;
+                                let ipk = directory.join("lgiptv.ipk");
+                                if let Err(error) = download_with(
+                                    &agent,
+                                    &release,
+                                    |p| {
+                                        let _ = responses.send(Response::LgiptvProgress(p));
+                                    },
+                                    &ipk,
+                                ) {
+                                    let _ = fs::remove_dir_all(&directory);
+                                    return Err(error);
+                                }
+                                let _ = responses
+                                    .send(Response::LgiptvInstalling(release.version.clone()));
+                                let done = crate::platform::install_package(LGIPTV_ID, &ipk);
+                                let _ = fs::remove_dir_all(&directory);
+                                done.map(|()| release.version)
+                            })();
+                            Response::LgiptvFinished(result)
+                        }
                         Request::Recover => continue,
                         Request::Download(_) => Response::Finished(Err(
+                            "Installation is only available in interactive TV runs".into(),
+                        )),
+                        Request::InstallLgiptv => Response::LgiptvFinished(Err(
                             "Installation is only available in interactive TV runs".into(),
                         )),
                     };

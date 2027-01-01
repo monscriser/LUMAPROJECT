@@ -1671,6 +1671,8 @@ fn system_category_owns_refresh_and_quit_and_restores_sidebar_focus() {
     state.direction(Direction::Down, &controls(&state));
     assert_eq!(state.focus, Target::Setting(21));
     state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::Setting(25));
+    state.direction(Direction::Down, &controls(&state));
     assert_eq!(state.focus, Target::Setting(23));
     state.direction(Direction::Down, &controls(&state));
     assert_eq!(state.focus, Target::Setting(5));

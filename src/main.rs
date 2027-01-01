@@ -575,6 +575,7 @@ fn effects(
             }
             Effect::FireWebhook(tile) => webhook.send(tile),
             Effect::UpdateDownload(release) => updates.request(update::Request::Download(release)),
+            Effect::InstallLgiptv => updates.request(update::Request::InstallLgiptv),
             Effect::Quit => return false,
             Effect::Uninstall(id) => platform.send(Request::Uninstall(id)),
             Effect::DeleteWallpaper(id) => {
@@ -1652,6 +1653,10 @@ fn run() -> Result<(), String> {
         }
         while let Ok(response) = updates.receiver.try_recv() {
             state.install_response(response);
+        }
+        if std::mem::take(&mut state.lgiptv_installed_refresh) && !state.loading {
+            state.loading = true;
+            platform.send(Request::Refresh);
         }
         if std::mem::take(&mut state.reset_icon_cache) {
             assets.artwork.reset_icon_cache();
