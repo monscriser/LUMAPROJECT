@@ -135,7 +135,7 @@ Selecciona el icono del sol y pulsa **OK** hasta que aparezca **Cinema**. Para r
 
 ## Código fuente
 
-[MonsLuma, Rust y SDL2](src/) · [LGIPTV, Rust](lgiptv-rust/) · [LG-IPTV anterior, web](lg-iptv/) · [Guía de desarrollo](development.md)
+[MonsLuma, Rust y SDL2](src/) · [LGIPTV, Rust](lgiptv-rust/) · [Guía de MonsServer](docs/MONS-SERVER.md)
 
 ## Créditos
 

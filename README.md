@@ -135,7 +135,7 @@ Select **Brightness** and press **OK** until **Cinema** appears. Hold the red bu
 
 ## Source code
 
-[MonsLuma, Rust and SDL2](src/) · [LGIPTV, Rust](lgiptv-rust/) · [Previous LG-IPTV, web](lg-iptv/) · [Development guide](development.md)
+[MonsLuma, Rust and SDL2](src/) · [LGIPTV, Rust](lgiptv-rust/) · [MonsServer guide](docs/MONS-SERVER.md)
 
 ## Credits
 

@@ -135,7 +135,7 @@ Selecione **Brilho** e pressione **OK** até aparecer **Cinema**. Para restaurar
 
 ## Código-fonte
 
-[MonsLuma, Rust e SDL2](src/) · [LGIPTV, Rust](lgiptv-rust/) · [LG-IPTV anterior, web](lg-iptv/) · [Guia de desenvolvimento](development.md)
+[MonsLuma, Rust e SDL2](src/) · [LGIPTV, Rust](lgiptv-rust/) · [Guia do MonsServer](docs/MONS-SERVER.md)
 
 ## Créditos
 
