@@ -259,7 +259,27 @@ pub struct Player {
 const M: &str = "luna://com.webos.media/";
 impl Player {
     pub fn new(wake: Wake, scale: f32) -> Player {
-        Player { bus: Bus::open(&format!("com.webos.media.client.lgiptv{}", std::process::id())), wake, scale, win: Default::default(), slots: Default::default() }
+        crate::i18n::init_local();
+        let bus = Bus::open(&format!("com.webos.media.client.lgiptv{}", std::process::id()));
+        // Consulta o idioma salvo na TV (localeInfo.locales.UI) e redesenha se mudar.
+        let wake_lang = wake.clone();
+        bus.call(
+            "luna://com.webos.settingsservice/getSystemSettings",
+            json!({"keys": ["localeInfo"]}),
+            false,
+            move |v| {
+                if let Some(ui) = v.pointer("/settings/localeInfo/locales/UI").and_then(|s| s.as_str())
+                    && !ui.is_empty()
+                {
+                    let next = crate::i18n::parse(ui);
+                    if next != crate::i18n::current() {
+                        crate::i18n::set(next);
+                        wake_lang();
+                    }
+                }
+            },
+        );
+        Player { bus, wake, scale, win: Default::default(), slots: Default::default() }
     }
     fn send(&self, i: usize, what: &'static str, p: Value) {
         let Some(s) = &self.slots[i] else { return };

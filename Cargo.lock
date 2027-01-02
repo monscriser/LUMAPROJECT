@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "monsluma"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "async-channel",
  "getrandom 0.2.17",

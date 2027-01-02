@@ -180,6 +180,10 @@ fn rolagem_na_barra_de_tempo() {
     t.wait(1.0);
     assert!((t.pl().pos - p0 - 10.0).abs() < 8.0);
     assert!(!t.see().contains("Pulos"), "ícones removidos a pedido");
+    assert!(!t.see().contains("Marcar abertura"), "aviso removido a pedido");
+    // Um toque a mais para a direita no último botão da barra abre o menu de pulos.
+    t.k(&[Down, Right, Right, Right]);
+    assert!(t.see().contains("Pulos"), "toque extra à direita abre menu de pulos");
 }
 #[test]
 fn pular_na_mao_ensina_a_abertura() {

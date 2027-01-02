@@ -7,6 +7,7 @@ pub mod epg;
 pub mod episodes;
 pub mod font;
 pub mod gfx;
+pub mod i18n;
 pub mod images;
 pub mod library;
 pub mod m3u;

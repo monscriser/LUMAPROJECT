@@ -501,8 +501,39 @@ impl App {
         let blank = o.keys().all(|k| matches!(k.as_str(), "lastInput" | "reason" | "@system_native_app" | "fundo"));
         let or = |ks: &[&str]| ks.iter().map(|k| p.s(k)).find(|s| !s.trim().is_empty()).unwrap_or_default().trim().to_string();
         if act == "open_live" {
+            self.leave_player();
             self.go_home();
             self.open_tab(1);
+            return;
+        }
+        if act == "open_movies" {
+            self.leave_player();
+            self.go_home();
+            self.open_tab(2);
+            return;
+        }
+        if act == "open_fav" {
+            self.toggle_live_fav();
+            return;
+        }
+        if act == "open_search" {
+            self.leave_player();
+            self.go_home();
+            self.open_tab(5);
+            return;
+        }
+        if act == "open_guide" {
+            self.leave_player();
+            self.go_home();
+            self.open_guide();
+            return;
+        }
+        if act == "open_subs" {
+            self.open_subs_menu();
+            return;
+        }
+        if act == "open_episodes" {
+            self.open_episodes_list();
             return;
         }
         if act == "home" || mode == "normal" {

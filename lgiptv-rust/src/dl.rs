@@ -201,7 +201,8 @@ impl Dl {
         if s.is_empty() || max <= 0.0 {
             return 0.0;
         }
-        let s = self.f.fit(s, size, w, ls, max);
+        let s = crate::i18n::tr(s);
+        let s = self.f.fit(&s, size, w, ls, max);
         let width = self.f.width(&s, size, w, ls);
         let x0 = match al {
             A::L => x,
@@ -231,7 +232,8 @@ impl Dl {
         width
     }
     pub fn para(&mut self, s: &str, x: f32, y: f32, size: f32, w: W, c: C, max: f32, lines: usize, lh: f32) -> usize {
-        let l = self.f.wrap(s, size, w, 0.0, max, lines);
+        let s = crate::i18n::tr(s);
+        let l = self.f.wrap(&s, size, w, 0.0, max, lines);
         for (i, t) in l.iter().enumerate() {
             self.text(t, x, y + lh * i as f32, size, w, c, A::L, max + 1.0);
         }
@@ -246,7 +248,8 @@ impl Dl {
         self.quad([[gx, gy], [gx + g.w as f32, gy], [gx + g.w as f32, gy + g.h as f32], [gx, gy + g.h as f32]], [g.u as f32 / a, g.v as f32 / a, (g.u + g.w) as f32 / a, (g.v + g.h) as f32 / a], [pre(c); 4], None, 1.0, 0, false)
     }
     pub fn tw(&mut self, s: &str, size: f32, w: W) -> f32 {
-        self.f.width(s, size, w, if size >= 30.0 { -size * 0.026 } else { -size * 0.012 })
+        let s = crate::i18n::tr(s);
+        self.f.width(&s, size, w, if size >= 30.0 { -size * 0.026 } else { -size * 0.012 })
     }
 }
 

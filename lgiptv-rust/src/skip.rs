@@ -534,12 +534,20 @@ pub fn effective(st: &Store, m: &Meta, fetched: &[Seg], cues: &[Seg], dur: f64) 
                 [format!("{}:{}:", owner(m), m.season), format!("{}:", owner(m))].iter().find_map(|p| o.iter().filter(|(k, _)| **k != own && k.starts_with(p)).find_map(|(_, e)| e.get(TYPES[t]).and_then(|s| Some((has(s, "start")?, has(s, "end")?)))))
             };
             let manual = a.is_some() || b.is_some();
-            let sh = if !manual && f.is_none() { shared() } else { None };
+            let incomplete_db = f.is_some_and(|s| s.manual_only);
+            let sh = if !manual && (f.is_none() || incomplete_db) { shared() } else { None };
             if !manual && f.is_none() && sh.is_none() {
                 let l = learned(st, m, t).map(|(a, b, n)| Seg { manual_only: n < 2, ..seg(t, a, b, "aprendida") });
                 return l.or_else(|| cues.iter().find(|s| s.t == t).cloned()).filter(|s| valid(s, dur));
             }
-            let s = Seg { t, start: a.or(f.map(|s| s.start)).or(sh.map(|s| s.0))?, end: b.or(f.map(|s| s.end)).or(sh.map(|s| s.1))?, src: if manual { "manual".into() } else { f.map_or("temporada".into(), |s| s.src.clone()) }, manual_only: a.is_none() && f.is_some_and(|s| s.manual_only) };
+            let use_sh = !manual && sh.is_some();
+            let s = Seg {
+                t,
+                start: a.or(if use_sh { sh.map(|s| s.0) } else { f.map(|s| s.start) })?,
+                end: b.or(if use_sh { sh.map(|s| s.1) } else { f.map(|s| s.end) })?,
+                src: if manual { "manual".into() } else if use_sh { "temporada".into() } else { f.map_or("temporada".into(), |s| s.src.clone()) },
+                manual_only: !manual && !use_sh && f.is_some_and(|s| s.manual_only),
+            };
             (if manual { s.end > s.start && s.start >= 0.0 && s.end <= dur + 1.0 } else { valid(&s, dur) }).then_some(s)
         })
         .collect()

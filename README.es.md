@@ -1,6 +1,6 @@
 # MONSLUMA + LGIPTV
 
-<!-- MonsLuma 0.5.1 · LGIPTV 1.2.6 -->
+<!-- MonsLuma 0.5.2 · LGIPTV 1.2.7 -->
 
 [English](README.md) · [Português (Brasil)](README.pt-BR.md) · **Español**
 
@@ -8,11 +8,11 @@
 
 **MonsLuma** reemplaza la pantalla de inicio de los TV LG con root por ocho temas, recomendaciones y tu última serie a un toque. **LGIPTV** es el reproductor que lo acompaña, ahora reescrito como app nativa en Rust. Funcionan juntos o por separado.
 
-> **MonsLuma 0.5.1** permite instalar y actualizar LGIPTV directamente desde **Ajustes → Sistema**, usando el repositorio oficial con verificación SHA-256. **LGIPTV 1.2.6** añade actualizaciones desde la propia app, emparejamiento rápido de **MonsServer** mediante el código QR del móvil, guía completa del servidor y corrige el regreso desde TV en vivo con el botón amarillo.
+> **MonsLuma 0.5.2** permite instalar y actualizar LGIPTV directamente desde **Ajustes → Sistema**, usando el repositorio oficial con verificación SHA-256. **LGIPTV 1.2.7** ahora incluye **soporte automático para 3 idiomas (Español, Inglés y Portugués)** detectados por el idioma guardado en el TV, acceso rápido al menú de saltos pulsando Derecha al final del reproductor, salto por porcentaje (`0`–`9`) en películas y series, emparejamiento rápido de **MonsServer** con QR y actualizador integrado.
 >
 > No incluye canales, listas ni cuentas: necesitas tu propio servicio de IPTV.
 
-[Descargar MonsLuma 0.5.1](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.1/com.monsluma_0.5.1_arm.ipk) · [Descargar LGIPTV 1.2.6](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.1/com.sharktie.iptv_1.2.6_arm.ipk) · [Guía de MonsServer](docs/MONS-SERVER.md) · [Notas de la versión](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Informar de un problema](https://github.com/monscriser/LUMAPROJECT/issues)
+[Descargar MonsLuma 0.5.2](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.2/com.monsluma_0.5.2_arm.ipk) · [Descargar LGIPTV 1.2.7](https://github.com/monscriser/LUMAPROJECT/releases/download/v0.5.2/com.sharktie.iptv_1.2.7_arm.ipk) · [Guía de MonsServer](docs/MONS-SERVER.md) · [Notas de la versión](https://github.com/monscriser/LUMAPROJECT/releases/latest) · [Informar de un problema](https://github.com/monscriser/LUMAPROJECT/issues)
 
 <p align="center">
   <img src="docs/temas/horizonte.jpg" width="49%" alt="Tema Horizonte de MonsLuma con la última serie y el botón Continuar">
@@ -37,6 +37,7 @@
 | Saltar intro | Marcas de la comunidad, y la app aprende el tramo que ajustes |
 | Sincronización | Opcional, con tu propio [MonsServer](docs/MONS-SERVER.md) (emparejamiento con QR) |
 | Actualizaciones | MonsLuma y LGIPTV se actualizan desde el repositorio oficial con SHA-256 |
+| Idiomas | Español, English y Português (Brasil) (automático según el idioma del TV) |
 | Probado en | webOS 5.6 y webOS 10.3 |
 | Contenido | No incluido |
 
@@ -125,13 +126,13 @@ Selecciona el icono del sol y pulsa **OK** hasta que aparezca **Cinema**. Para r
 0.4.9 ── HDMI en Horizonte · avisos más grandes · historial de episodios y nueva búsqueda en LGIPTV
 0.5.0 ── instalar/actualizar LGIPTV desde MonsLuma · actualizador en LGIPTV · emparejamiento MonsServer con QR y guía · arreglo del botón amarillo en vivo
 0.5.1 ── actualizador compatible con el jail de webOS · reapertura rápida · normalización de URL de MonsServer
+0.5.2 ── LGIPTV en 3 idiomas automáticos por el TV (ES, EN, PT-BR) · menú de saltos a la derecha en el reproductor · salto por % (0-9) · mejora en el salto de intro de temporada
 ```
 
 ## Límites conocidos
 
 - El vídeo 4K/HDR, los subtítulos y el cambio de pista de audio en LGIPTV aún no se han comprobado en un TV.
 - En webOS 5, el TV reproduce un vídeo a la vez en la multipantalla.
-- LGIPTV está solo en portugués por ahora.
 
 ## Código fuente
 

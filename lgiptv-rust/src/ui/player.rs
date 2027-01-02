@@ -292,10 +292,6 @@ impl Player {
     fn can_learn(&self, st: &crate::store::Store) -> bool {
         self.m.is_ep() && self.loaded > 0.0 && !self.intro_skipped && !self.fetched.iter().any(|s| s.t == 0) && skip::fix(st, &self.m, 0) == (None, None) && skip::learned(st, &self.m, 0).is_none()
     }
-    fn mark(&self, t: f64) -> bool {
-        let end = self.segs.iter().find(|s| s.t == 0).map_or(0.0, |s| s.end);
-        self.m.is_ep() && self.next_at == 0.0 && t < self.osd && self.dur > 0.0 && self.pos <= (end + 60.0).max(360.0)
-    }
     pub fn point(&mut self, y: usize, x: usize) -> bool {
         match y {
             0 => {
@@ -1109,6 +1105,12 @@ impl App {
             Key::Yellow => return self.press(F::Subs),
             Key::Blue if p.m.is_ep() => return self.press(F::Skips),
             Key::Red if !p.is_live() => return self.press(F::Speed),
+            Key::Digit(d) if !p.is_live() && p.dur > 0.0 && d <= 9 => {
+                let to = (p.dur * (d as f64) / 10.0).clamp(0.0, (p.dur - 1.0).max(0.0));
+                p.scrub = None;
+                self.say(if d == 0 { "Início".into() } else { format!("{d}0%") });
+                return self.seek_to(to, 0.0);
+            }
             Key::Left | Key::Right | Key::Up | Key::Down | Key::Ok => {}
             _ => return,
         }
@@ -1138,6 +1140,9 @@ impl App {
             (Key::Left | Key::Right, F::Back) => {}
             (Key::Left | Key::Right, f) => {
                 let i = row.iter().position(|x| *x == f).unwrap_or(0);
+                if k == Key::Right && p.m.is_ep() && i + 1 == row.len() {
+                    return self.press(F::Skips);
+                }
                 p.focus = row[if k == Key::Left { i.saturating_sub(1) } else { (i + 1).min(row.len() - 1) }]
             }
             (_, f) => self.press(f),
@@ -1199,6 +1204,25 @@ impl App {
         let rows = self.menu_rows();
         if let Some(p) = &mut self.player {
             p.cur = rows.iter().position(|r| r.on).or(rows.iter().position(|r| r.act != Do::Note)).unwrap_or(0)
+        }
+    }
+    pub fn open_subs_menu(&mut self) {
+        if self.player.is_some() {
+            self.press(F::Subs);
+        }
+    }
+    pub fn open_episodes_list(&mut self) {
+        if self.player.as_ref().is_some_and(|p| p.m.is_ep()) {
+            self.pick_episode();
+        }
+    }
+    pub fn toggle_live_fav(&mut self) {
+        if self.player.as_ref().is_some_and(|p| p.is_live()) {
+            self.press(F::Fav);
+        } else {
+            self.leave_player();
+            self.go_home();
+            self.open_tab(4);
         }
     }
     fn pick_episode(&mut self) {
@@ -1614,13 +1638,6 @@ impl App {
             let w = wide(d, *f);
             put(d, *f, r(x, 799.0, w, 57.0));
             x += w + 16.0
-        }
-        if p.mark(t) {
-            let b = r(1294.0, 489.0, 242.0, 48.0);
-            d.bordered(b, 24.0, 0x12141c99, 1.0, 0xffffff38);
-            d.icon("timer", b.x + 34.0, b.mid(), 20.0, 0xffffffb0);
-            d.text("Marcar abertura", b.x + 54.0, b.mid(), 19.0, W::M, 0xffffffb0, A::L, 200.0);
-            d.hit(b, 0, hit(F::Skips))
         }
     }
 }
